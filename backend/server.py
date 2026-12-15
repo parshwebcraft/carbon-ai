@@ -221,24 +221,30 @@ def startup() -> None:
 
 
 def _ensure_call_columns() -> None:
-    """Idempotent: add new optional columns to calls table without dropping data."""
+    """Idempotent: add new optional columns without dropping data."""
     insp = inspect(engine)
-    if "calls" not in insp.get_table_names():
-        return
-    existing = {c["name"] for c in insp.get_columns("calls")}
-    add = []
-    if "transcript" not in existing:
-        add.append("ALTER TABLE calls ADD COLUMN transcript TEXT")
-    if "sentiment" not in existing:
-        add.append("ALTER TABLE calls ADD COLUMN sentiment VARCHAR(20)")
-    if "vapi_call_id" not in existing:
-        add.append("ALTER TABLE calls ADD COLUMN vapi_call_id VARCHAR(80)")
-    if not add:
-        return
-    with engine.begin() as conn:
-        for stmt in add:
-            conn.execute(text(stmt))
-    logger.info("calls table migrated: %s", add)
+    tables = insp.get_table_names()
+
+    migrations = [
+        ("calls", "transcript", "ALTER TABLE calls ADD COLUMN transcript TEXT"),
+        ("calls", "sentiment", "ALTER TABLE calls ADD COLUMN sentiment VARCHAR(20)"),
+        ("calls", "vapi_call_id", "ALTER TABLE calls ADD COLUMN vapi_call_id VARCHAR(80)"),
+        ("notifications", "link", "ALTER TABLE notifications ADD COLUMN link VARCHAR(255)"),
+        ("notifications", "category", "ALTER TABLE notifications ADD COLUMN category VARCHAR(40) DEFAULT 'general'"),
+        ("leads", "last_summary_msg_id", "ALTER TABLE leads ADD COLUMN last_summary_msg_id INTEGER DEFAULT 0 NOT NULL"),
+        ("leads", "last_summary_sent_at", "ALTER TABLE leads ADD COLUMN last_summary_sent_at TIMESTAMP"),
+    ]
+    for tbl, col, stmt in migrations:
+        if tbl not in tables:
+            continue
+        existing = {c["name"] for c in insp.get_columns(tbl)}
+        if col not in existing:
+            try:
+                with engine.begin() as conn:
+                    conn.execute(text(stmt))
+                logger.info("%s.%s migrated", tbl, col)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Migration skipped for %s.%s: %s", tbl, col, e)
 
 
 def _ensure_admin_seed() -> None:

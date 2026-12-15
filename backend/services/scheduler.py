@@ -230,6 +230,70 @@ def run_drip_cycle_sync() -> int:
         db.close()
 
 
+def run_chat_summary_digest_sync() -> int:
+    """Send automatic AI Chat Summary Email + Push once a WhatsApp chat settles (>= 4 mins idle)."""
+    from services import llm, alert_service
+
+    now = datetime.now(timezone.utc)
+    cutoff_recent = now - timedelta(hours=6)
+    sent_summaries = 0
+    db = SessionLocal()
+
+    try:
+        recent_leads = (
+            db.query(Lead)
+            .filter(
+                Lead.last_customer_message_at != None,
+                Lead.last_customer_message_at >= cutoff_recent,
+            )
+            .all()
+        )
+        for lead in recent_leads:
+            if sent_summaries >= 10:
+                break
+            msgs = (
+                db.query(WhatsappMessage)
+                .filter(WhatsappMessage.lead_id == lead.id)
+                .order_by(WhatsappMessage.created_at.asc())
+                .all()
+            )
+            non_notes = [m for m in msgs if m.direction != "note"]
+            if len(non_notes) < 2:
+                continue
+
+            latest_msg = non_notes[-1]
+            last_wm = getattr(lead, "last_summary_msg_id", 0) or 0
+            # Require at least one NEW inbound customer message since last summary
+            has_new_inbound = any(m.direction == "in" and m.id > last_wm for m in non_notes)
+            if not has_new_inbound or latest_msg.id <= last_wm:
+                continue
+
+            idle_seconds = (now - _aware(latest_msg.created_at)).total_seconds()
+            if idle_seconds < 240:  # Wait 4 minutes of quiet so multi-turn chat finishes
+                continue
+
+            summary_data = llm.summarize_whatsapp_conversation(
+                {"name": lead.name, "phone": lead.phone, "status": lead.status},
+                [{"direction": m.direction, "message": m.message} for m in non_notes],
+            )
+            alert_service.dispatch_chat_summary_digest(
+                lead=lead,
+                messages=non_notes,
+                summary_data=summary_data,
+                db=db,
+            )
+            lead.last_summary_msg_id = latest_msg.id
+            lead.last_summary_sent_at = now
+            db.commit()
+            sent_summaries += 1
+        return sent_summaries
+    except Exception as e:
+        logger.warning("Error in AI chat summary digest pass: %s", e)
+        return sent_summaries
+    finally:
+        db.close()
+
+
 async def loop():
     """Background asyncio worker running inside FastAPI server."""
     logger.info("Spaced Follow-Up Drip Scheduler running (interval=%ss, enabled=%s)",
@@ -237,6 +301,7 @@ async def loop():
     while True:
         try:
             await asyncio.to_thread(run_drip_cycle_sync)
+            await asyncio.to_thread(run_chat_summary_digest_sync)
         except Exception as e:
             logger.exception("Drip loop iteration error: %s", e)
         await asyncio.sleep(CHECK_INTERVAL)

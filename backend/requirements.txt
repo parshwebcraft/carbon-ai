@@ -95,3 +95,4 @@ gunicorn==22.0.0
 watchfiles==1.2.0
 websockets==16.0
 twilio
+pywebpush==2.5.0

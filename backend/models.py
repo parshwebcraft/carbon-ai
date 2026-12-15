@@ -89,6 +89,8 @@ class Lead(Base):
     drip_status = Column(String(30), default="active", nullable=False)
     last_drip_sent_at = Column(DateTime, nullable=True)
     last_customer_message_at = Column(DateTime, nullable=True)
+    last_summary_msg_id = Column(Integer, default=0, nullable=False)
+    last_summary_sent_at = Column(DateTime, nullable=True)
     assigned_to = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
     updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
@@ -233,8 +235,23 @@ class Notification(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     title = Column(String(200), nullable=False)
     message = Column(Text, nullable=False)
+    link = Column(String(255), nullable=True)
+    category = Column(String(40), nullable=True, default="general")
     is_read = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow, nullable=False)
+
+
+class PushSubscription(Base):
+    __tablename__ = "push_subscriptions"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    company_id = Column(String(36), ForeignKey("companies.id"), nullable=True, index=True)
+    endpoint = Column(Text, nullable=False, unique=True)
+    p256dh = Column(Text, nullable=False)
+    auth = Column(Text, nullable=False)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=utcnow, nullable=False)
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class Product(Base):

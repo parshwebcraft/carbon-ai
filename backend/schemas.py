@@ -225,6 +225,8 @@ class NotificationOut(BaseModel):
     user_id: int
     title: str
     message: str
+    link: Optional[str] = None
+    category: Optional[str] = None
     is_read: bool
     created_at: datetime
     model_config = ConfigDict(from_attributes=True)

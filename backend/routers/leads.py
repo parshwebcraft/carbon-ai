@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 
@@ -85,7 +85,8 @@ logger = logging.getLogger("facets.leads")
 
 
 @router.post("", response_model=LeadOut, status_code=201)
-def create_lead(payload: LeadCreate, db: Session = Depends(get_db),
+def create_lead(payload: LeadCreate, background_tasks: BackgroundTasks,
+                db: Session = Depends(get_db),
                 current_user: User = Depends(get_current_user)):
     lead_dict = payload.model_dump(exclude_unset=True)
     if current_user.company_id:
@@ -101,6 +102,16 @@ def create_lead(payload: LeadCreate, db: Session = Depends(get_db),
         trigger_automation(db, "lead_created", lead.id)
     except Exception as e:
         logger.error("Failed to trigger lead_created automation: %s", e)
+    try:
+        from services import alert_service
+        background_tasks.add_task(
+            alert_service.bg_new_lead_alert,
+            lead.id,
+            lead.notes,
+            lead.source or "CRM",
+        )
+    except Exception as e:
+        logger.warning("Failed to queue new lead alert: %s", e)
     return LeadOut.model_validate(lead)
 
 

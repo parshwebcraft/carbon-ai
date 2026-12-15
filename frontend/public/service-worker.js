@@ -1,5 +1,5 @@
-/* ParshAgent CRM service worker — offline shell. */
-const CACHE = "parshagent-shell-v3";
+/* ParshAgent CRM service worker — offline shell & PWA Web Push Notifications. */
+const CACHE = "parshagent-shell-v4";
 const SHELL = ["/", "/offline.html"];
 
 self.addEventListener("install", (e) => {
@@ -30,7 +30,7 @@ self.addEventListener("fetch", (event) => {
   // Never cache API calls
   if (url.pathname.startsWith("/api/")) return;
 
-  // Never intercept cross-origin requests (Render backend)
+  // Never intercept cross-origin requests (backend API)
   if (url.origin !== self.location.origin) return;
 
   // Navigate requests — serve from network, fall back to offline page
@@ -38,7 +38,6 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(req)
         .then((r) => {
-          // Cache a fresh copy of the shell
           const copy = r.clone();
           caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => {});
           return r;
@@ -66,6 +65,66 @@ self.addEventListener("fetch", (event) => {
           return r;
         })
         .catch(() => cached || new Response("", { status: 408 }));
+    })
+  );
+});
+
+// ── PWA & Browser Web Push Notification Handler ──
+self.addEventListener("push", (event) => {
+  let payload = {
+    title: "ParshAgent CRM Alert",
+    body: "You have a new lead or WhatsApp message.",
+    url: "/whatsapp",
+    tag: "parshagent-alert",
+    icon: "/images/ParshAgent_icon_only.png",
+    badge: "/images/ParshAgent_icon_only.png",
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      payload = { ...payload, ...parsed };
+    } catch (_) {
+      payload.body = event.data.text() || payload.body;
+    }
+  }
+
+  const options = {
+    body: payload.body,
+    icon: payload.icon || "/images/ParshAgent_icon_only.png",
+    badge: payload.badge || "/images/ParshAgent_icon_only.png",
+    tag: payload.tag || "parshagent-alert",
+    renotify: true,
+    vibrate: [200, 100, 200],
+    data: {
+      url: payload.url || "/whatsapp",
+      category: payload.category || "general",
+    },
+  };
+
+  event.waitUntil(self.registration.showNotification(payload.title, options));
+});
+
+// ── Notification Click -> Focus App Tab or Open Target Route ──
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const targetPath = (event.notification.data && event.notification.data.url) || "/whatsapp";
+  const targetUrl = new URL(targetPath, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if (client.url.startsWith(self.location.origin) && "focus" in client) {
+          client.focus();
+          if ("navigate" in client) {
+            return client.navigate(targetUrl);
+          }
+          return client;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
     })
   );
 });

@@ -4,13 +4,14 @@ import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import {
   LayoutDashboard, Users, ListTodo, Phone, MessageCircle,
-  CalendarCheck2, FileText, Bot, UserCog, LogOut, Menu, X, Bell, PhoneCall, Sparkles, Briefcase,
+  CalendarCheck2, FileText, Bot, UserCog, LogOut, Menu, X, PhoneCall, Sparkles, Briefcase,
   Sun, Moon, Cpu, GitBranch, Layers, History, Plug, Sliders, Columns,
   CreditCard, Smartphone, Key, Send,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import InstallPrompt from "@/components/InstallPrompt";
 import CrmDialer from "@/components/CrmDialer";
+import { NotificationProvider, NotificationBell } from "@/components/NotificationCenter";
 
 const NAV = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, end: true },
@@ -151,34 +152,38 @@ export default function Layout({ children }) {
   }, [isDark]);
 
   return (
-    <div className={cn("h-screen w-screen overflow-hidden flex flex-col transition-colors duration-300", isDark ? "text-slate-100" : "text-slate-900")}>
-      {isDark && <StarryBackground />}
+    <NotificationProvider>
+      <div className={cn("h-screen w-screen overflow-hidden flex flex-col transition-colors duration-300", isDark ? "text-slate-100" : "text-slate-900")}>
+        {isDark && <StarryBackground />}
 
-      <div className="relative z-10 flex flex-col h-full overflow-hidden">
-        {/* Mobile topbar */}
-        <header className={cn(
-          "md:hidden shrink-0 z-30 flex items-center justify-between px-4 h-14 transition-colors duration-300",
-          isDark ? "glass-header text-slate-100" : "bg-white border-b border-indigo-100 text-slate-900"
-        )}>
-          <button
-            data-testid="mobile-menu-toggle"
-            aria-label="Toggle menu"
-            onClick={() => setOpen(!open)}
-            className="p-2"
-          >
-            {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-          <Link to="/dashboard" className="flex items-center gap-2 font-serif font-semibold text-lg">
-            <img src="/images/ParshAgent_icon_only.png" alt="ParshAgent Logo" className="h-7 w-auto object-contain mr-1" /> ParshAgent
-          </Link>
-          <button
-            onClick={() => setIsDark(!isDark)}
-            className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
-            aria-label="Toggle Theme"
-          >
-            {isDark ? <Sun className="h-5 w-5 text-amber-400" /> : <Moon className="h-5 w-5 text-slate-700" />}
-          </button>
-        </header>
+        <div className="relative z-10 flex flex-col h-full overflow-hidden">
+          {/* Mobile topbar */}
+          <header className={cn(
+            "md:hidden shrink-0 z-30 flex items-center justify-between px-4 h-14 transition-colors duration-300",
+            isDark ? "glass-header text-slate-100" : "bg-white border-b border-indigo-100 text-slate-900"
+          )}>
+            <button
+              data-testid="mobile-menu-toggle"
+              aria-label="Toggle menu"
+              onClick={() => setOpen(!open)}
+              className="p-2"
+            >
+              {open ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+            </button>
+            <Link to="/dashboard" className="flex items-center gap-2 font-serif font-semibold text-lg">
+              <img src="/images/ParshAgent_icon_only.png" alt="ParshAgent Logo" className="h-7 w-auto object-contain mr-1" /> ParshAgent
+            </Link>
+            <div className="flex items-center gap-1">
+              <NotificationBell isDark={isDark} />
+              <button
+                onClick={() => setIsDark(!isDark)}
+                className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                aria-label="Toggle Theme"
+              >
+                {isDark ? <Sun className="h-5 w-5 text-amber-400" /> : <Moon className="h-5 w-5 text-slate-700" />}
+              </button>
+            </div>
+          </header>
 
         <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Sidebar */}
@@ -368,7 +373,7 @@ export default function Layout({ children }) {
               >
                 {isDark ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4 text-slate-700" />}
               </button>
-              <Bell className={cn("h-4 w-4 cursor-pointer transition-colors", isDark ? "text-slate-400 hover:text-white" : "text-slate-500 hover:text-indigo-700")} />
+              <NotificationBell isDark={isDark} />
               <span className="text-sm">
                 Welcome, <span className={cn("font-semibold", isDark ? "text-white" : "text-slate-900")}>{user?.name?.split(" ")[0]}</span>
               </span>
@@ -385,6 +390,7 @@ export default function Layout({ children }) {
 
       <InstallPrompt />
       <CrmDialer />
-    </div>
+      </div>
+    </NotificationProvider>
   );
 }

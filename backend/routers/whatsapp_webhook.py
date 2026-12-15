@@ -203,7 +203,9 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                   .filter(Lead.company_id == company_id, Lead.phone.like(f"%{last10}"))
                   .order_by(Lead.created_at.desc())
                   .first()) if last10 else None
+        is_new_lead = False
         if lead is None:
+            is_new_lead = True
             lead = Lead(
                 company_id=company_id,
                 name=(it.get("name") or f"WhatsApp +{phone}")[:160],
@@ -358,6 +360,24 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
 
         db.commit()
         db.refresh(w_msg)
+
+        # Real-time Push + Bell + Email Notification on every new lead / inbound message
+        try:
+            if is_new_lead:
+                background_tasks.add_task(
+                    alert_service.bg_new_lead_alert,
+                    lead.id,
+                    inbound_text,
+                    "WhatsApp",
+                )
+            else:
+                background_tasks.add_task(
+                    alert_service.bg_inbound_msg_push,
+                    lead.id,
+                    inbound_text,
+                )
+        except Exception as e_notif:
+            logger.warning("Failed to queue inbound WhatsApp notification: %s", e_notif)
 
 
         # Mark as read on WhatsApp to trigger Blue Double Ticks
@@ -963,80 +983,90 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                 except Exception as e:
                     logger.warning("Failed to auto-send brochure PDF: %s", e)
 
-                # Auto-share quotation PDF if lead already has a quotation in the system
-                quote_pdf_keywords = [
-                    "quotation pdf", "quote bhej", "send quotation", "quotation share",
-                    "quotation send", "share quote", "quote pdf"
-                ]
-                if any(qk in inbound_lower for qk in quote_pdf_keywords):
-                    try:
-                        existing_q = db.query(Quotation).filter(Quotation.lead_id == lead.id).order_by(Quotation.created_at.desc()).first()
-                        if existing_q:
-                            comp = db.query(Company).filter(Company.id == lead.company_id).first() if lead.company_id else None
-                            comp_name = comp.name if comp else "ParshWebCraft Technologies"
-                            q_path = pdf_generator.generate_quotation_pdf(
-                                quotation_data={
-                                    "quotation_number": existing_q.quotation_number,
-                                    "amount": existing_q.amount,
-                                    "status": existing_q.status,
-                                    "created_at": existing_q.created_at,
-                                    "items_json": existing_q.items_json,
-                                },
-                                lead_data={
-                                    "name": lead.name,
-                                    "phone": lead.phone,
-                                    "email": lead.email or "",
-                                    "city": lead.city or "",
-                                    "company": lead.company or "",
-                                },
-                                company_data={"name": comp_name}
-                            )
-                            public_base = os.environ.get("PUBLIC_BASE_URL", "https://api.parshagent.com").rstrip("/")
-                            q_filename = f"Quotation_{existing_q.quotation_number.replace('/', '_')}.pdf"
-                            q_url = f"{public_base}/uploads/quotations/{existing_q.quotation_number.replace('/', '_')}.pdf"
-                            existing_q.pdf_url = q_url
-                            existing_q.status = "Sent"
-
-                            q_caption = f"Official Quotation #{existing_q.quotation_number} from {comp_name} (Amount: Rs. {existing_q.amount:,.2f})."
-                            if whatsapp_cloud.is_configured():
-                                whatsapp_cloud.send_document(
-                                    to=phone,
-                                    document_url=q_url,
-                                    filename=q_filename,
-                                    caption=q_caption,
-                                    company_id=lead.company_id,
-                                )
-                            db.add(WhatsappMessage(
-                                lead_id=lead.id,
-                                company_id=lead.company_id,
-                                direction="out",
-                                message=f"[AI AUTO] [DOCUMENT] {q_filename} - {q_caption}",
-                                media_type="document",
-                                media_url=q_url,
-                                media_filename=q_filename,
-                                media_caption=q_caption,
-                            ))
-                            db.commit()
-                            logger.info("Auto-delivered quotation PDF %s to %s", existing_q.quotation_number, phone)
-                    except Exception as e:
-                        logger.warning("Failed to auto-send quotation PDF: %s", e)
-
-                # Founder Alert: Only when customer explicitly asks for a meeting/call (avoid false positives like 'call baad me')
-                inbound_lower = (it.get("message") or "").lower()
-                negative_call_words = ["call baad", "call mat", "no call", "call ka last", "call nahi", "pahle requirement", "baad me", "baad mein", "later"]
-                is_negative = any(nw in inbound_lower for nw in negative_call_words)
-                meeting_intents = ["call kar lo", "call me", "book a call", "schedule call", "meeting schedule", "kab call", "call karo", "free for a call", "talk on call", "let's connect on call", "call par baat"]
-                if not is_negative and any(w in inbound_lower for w in meeting_intents):
-                    try:
-                        alert_service.dispatch_dual_alert(
-                            event_type="discovery_call",
-                            lead=lead,
-                            details={"notes": f"Customer meeting request in chat: '{it.get('message')}'"},
-                            db=db,
-                            company_id=lead.company_id,
+            # Auto-share quotation PDF if lead already has a quotation in the system
+            quote_pdf_keywords = [
+                "quotation pdf", "quote bhej", "send quotation", "quotation share",
+                "quotation send", "share quote", "quote pdf"
+            ]
+            if any(qk in inbound_lower for qk in quote_pdf_keywords):
+                try:
+                    existing_q = db.query(Quotation).filter(Quotation.lead_id == lead.id).order_by(Quotation.created_at.desc()).first()
+                    if existing_q:
+                        comp = db.query(Company).filter(Company.id == lead.company_id).first() if lead.company_id else None
+                        comp_name = comp.name if comp else "ParshWebCraft Technologies"
+                        q_path = pdf_generator.generate_quotation_pdf(
+                            quotation_data={
+                                "quotation_number": existing_q.quotation_number,
+                                "amount": existing_q.amount,
+                                "status": existing_q.status,
+                                "created_at": existing_q.created_at,
+                                "items_json": existing_q.items_json,
+                            },
+                            lead_data={
+                                "name": lead.name,
+                                "phone": lead.phone,
+                                "email": lead.email or "",
+                                "city": lead.city or "",
+                                "company": lead.company or "",
+                            },
+                            company_data={"name": comp_name}
                         )
-                    except Exception as e:
-                        logger.warning("Could not dispatch meeting dual alert: %s", e)
+                        public_base = os.environ.get("PUBLIC_BASE_URL", "https://api.parshagent.com").rstrip("/")
+                        q_filename = f"Quotation_{existing_q.quotation_number.replace('/', '_')}.pdf"
+                        q_url = f"{public_base}/uploads/quotations/{existing_q.quotation_number.replace('/', '_')}.pdf"
+                        existing_q.pdf_url = q_url
+                        existing_q.status = "Sent"
+
+                        q_caption = f"Official Quotation #{existing_q.quotation_number} from {comp_name} (Amount: Rs. {existing_q.amount:,.2f})."
+                        if whatsapp_cloud.is_configured():
+                            whatsapp_cloud.send_document(
+                                to=phone,
+                                document_url=q_url,
+                                filename=q_filename,
+                                caption=q_caption,
+                                company_id=lead.company_id,
+                            )
+                        db.add(WhatsappMessage(
+                            lead_id=lead.id,
+                            company_id=lead.company_id,
+                            direction="out",
+                            message=f"[AI AUTO] [DOCUMENT] {q_filename} - {q_caption}",
+                            media_type="document",
+                            media_url=q_url,
+                            media_filename=q_filename,
+                            media_caption=q_caption,
+                        ))
+                        db.commit()
+                        logger.info("Auto-delivered quotation PDF %s to %s", existing_q.quotation_number, phone)
+                except Exception as e:
+                    logger.warning("Failed to auto-send quotation PDF: %s", e)
+
+            # Founder Alert: Detect when customer asks for a call/Zoom/meeting OR when AI bot promises a Zoom/Meet/call link
+            inbound_msg_text = (it.get("message") or "").lower()
+            reply_msg_text = (reply or "").lower()
+            negative_call_words = ["call baad", "call mat", "no call", "call ka last", "call nahi", "pahle requirement", "baad me", "baad mein", "later"]
+            is_negative = any(nw in inbound_msg_text for nw in negative_call_words)
+            meeting_intents = [
+                "call kar lo", "call me", "book a call", "schedule call", "meeting schedule",
+                "kab call", "call karo", "free for a call", "talk on call", "connect on call",
+                "call or meet", "call par baat", "zoom", "google meet", "gmeet", "video call",
+                "send me the link", "meeting link", "zoom link",
+            ]
+            ai_promised_meeting = any(p in reply_msg_text for p in [
+                "zoom link", "zoom call", "google meet link", "send you a zoom",
+                "meeting invite", "send over an invite", "discovery call",
+            ])
+            if (not is_negative and any(w in inbound_msg_text for w in meeting_intents)) or ai_promised_meeting:
+                try:
+                    background_tasks.add_task(
+                        alert_service.bg_dual_alert,
+                        "discovery_call",
+                        lead.id,
+                        {"notes": f"Chat update: '{it.get('message')}' | AI reply: '{reply[:120]}'"},
+                        True,
+                    )
+                except Exception as e:
+                    logger.warning("Could not schedule meeting dual alert: %s", e)
     return {"ok": True, "received": len(items)}
 
 

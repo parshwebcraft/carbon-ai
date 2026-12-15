@@ -371,3 +371,65 @@ def translate_text(text: str, target_lang: str = "English") -> str:
         {"role": "user", "content": prompt}
     ], temperature=0.3, max_tokens=250).strip()
 
+
+def summarize_whatsapp_conversation(lead: dict, history: list[dict]) -> dict:
+    """Generate a concise executive summary, intent, and next action from WhatsApp history."""
+    convo_lines = []
+    inbound_msgs = []
+    for m in history[-20:]:
+        if m.get("direction") == "note":
+            continue
+        who = "Customer" if m.get("direction") == "in" else "AI Bot"
+        txt = (m.get("message") or "").strip()
+        if txt:
+            convo_lines.append(f"{who}: {txt[:400]}")
+            if m.get("direction") == "in":
+                inbound_msgs.append(txt)
+
+    name = lead.get("name") or "Lead"
+    first_in = inbound_msgs[0][:160] if inbound_msgs else ""
+    last_in = inbound_msgs[-1][:160] if inbound_msgs else ""
+    combined_lower = " ".join(inbound_msgs).lower()
+
+    has_meeting = any(k in combined_lower for k in ("zoom", "meet", "call", "pm", "am", "schedule", "connect"))
+    fallback = {
+        "intent": "Call / Meeting Request" if has_meeting else "WhatsApp Inquiry",
+        "priority": "High" if has_meeting else "Medium",
+        "summary": (
+            f"{name} initiated a WhatsApp conversation ({len(inbound_msgs)} customer message(s)). "
+            + (f"Initial message: \"{first_in}\". " if first_in else "")
+            + (f"Latest message: \"{last_in}\"." if last_in and last_in != first_in else "")
+        ).strip(),
+        "next_action": "Follow up personally on WhatsApp or send meeting link" if has_meeting else "Review chat & respond in CRM",
+    }
+
+    if not convo_lines:
+        return fallback
+
+    prompt = (
+        "Summarize this WhatsApp conversation for the business owner/founder who was away.\n\n"
+        f"Lead: {name} | Phone: {lead.get('phone') or 'N/A'} | Status: {lead.get('status') or 'New'}\n\n"
+        "Transcript:\n" + "\n".join(convo_lines) + "\n\n"
+        "Return ONLY valid JSON with exact keys:\n"
+        '- "intent": short 2-5 word topic (e.g. "Event Sponsorship & Zoom Call", "Website Quotation Request", "Product Inquiry")\n'
+        '- "priority": "High" | "Medium" | "Low" (High if meeting/call/zoom/pricing/proposal/urgency mentioned)\n'
+        '- "summary": 2-3 crisp sentences capturing who the person is, what they want, any budget/date/time mentioned, and what the AI Bot promised (e.g. Zoom link at 6:30 PM)\n'
+        '- "next_action": concrete 1-sentence action item for the founder right now'
+    )
+    try:
+        data = chat_json([
+            {"role": "system", "content": "You summarize customer WhatsApp conversations accurately for busy founders. Highlight any scheduled calls, Zoom links promised by the bot, budgets, or deadlines."},
+            {"role": "user", "content": prompt},
+        ], temperature=0.2, max_tokens=320)
+        if isinstance(data, dict) and data.get("summary"):
+            return {
+                "intent": str(data.get("intent") or fallback["intent"])[:80],
+                "priority": str(data.get("priority") or fallback["priority"])[:20],
+                "summary": str(data.get("summary") or fallback["summary"])[:600],
+                "next_action": str(data.get("next_action") or fallback["next_action"])[:240],
+            }
+    except Exception as e:  # noqa: BLE001
+        logger.warning("summarize_whatsapp_conversation failed, using fallback: %s", e)
+
+    return fallback
+
