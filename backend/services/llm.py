@@ -88,12 +88,18 @@ def chat(messages: List[Dict[str, str]], *, temperature: float = 0.4,
 
 
 def chat_json(messages: List[Dict[str, str]], **kw) -> dict:
-    """Same as chat() but asks for JSON and parses it."""
-    raw = chat(messages, response_format="json", **kw)
+    """Same as chat() but asks for JSON and parses it (with automatic fallback for reasoning models)."""
+    call_kw = dict(kw)
+    if call_kw.get("max_tokens", 600) < 900:
+        call_kw["max_tokens"] = 900
+    try:
+        raw = chat(messages, response_format="json", **call_kw)
+    except Exception:
+        # Retry without strict provider json_object mode (reasoning models like gpt-oss-120b)
+        raw = chat(messages, response_format=None, **call_kw)
     try:
         return json.loads(raw)
     except json.JSONDecodeError:
-        # Best-effort: find first {...} block
         start = raw.find("{")
         end = raw.rfind("}")
         if start >= 0 and end > start:
@@ -420,7 +426,7 @@ def summarize_whatsapp_conversation(lead: dict, history: list[dict]) -> dict:
         data = chat_json([
             {"role": "system", "content": "You summarize customer WhatsApp conversations accurately for busy founders. Highlight any scheduled calls, Zoom links promised by the bot, budgets, or deadlines."},
             {"role": "user", "content": prompt},
-        ], temperature=0.2, max_tokens=320)
+        ], temperature=0.2, max_tokens=900)
         if isinstance(data, dict) and data.get("summary"):
             return {
                 "intent": str(data.get("intent") or fallback["intent"])[:80],
