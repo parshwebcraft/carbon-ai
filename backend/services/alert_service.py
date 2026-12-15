@@ -60,7 +60,7 @@ def _get_owner_contact(db: Session, company_id: Optional[str] = None) -> tuple[s
     if not phone:
         phone = os.environ.get("FOUNDER_PHONE", "918442097839").strip()
     if not email:
-        email = os.environ.get("ADMIN_EMAIL", "admin@parshwebcraft.com").strip()
+        email = os.environ.get("ALERT_FALLBACK_EMAIL", "admin@parshwebcraft.in").strip()
 
     return phone, email
 

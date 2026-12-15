@@ -33,7 +33,7 @@ def get_vapid_keys(db: Optional[Session] = None) -> tuple[str, str, str]:
     """Return (public_key, private_key, subject). Auto-generates & stores in Setting table if missing."""
     pub = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
     priv = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
-    subject = os.environ.get("VAPID_SUBJECT", "mailto:admin@parshwebcraft.com").strip()
+    subject = os.environ.get("VAPID_SUBJECT", "mailto:admin@parshwebcraft.in").strip()
 
     if pub and priv:
         return pub, priv, subject
