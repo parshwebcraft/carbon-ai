@@ -25,6 +25,7 @@ from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+import httpx
 from models import AiAgentConfig, Company, User, Notification, Activity, Lead
 from services import whatsapp_cloud, push_service
 
@@ -91,6 +92,49 @@ def send_whatsapp_alert(
     return False
 
 
+def _send_via_resend(
+    *,
+    api_key: str,
+    from_email: str,
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: Optional[str] = None,
+    reply_to: Optional[str] = None,
+) -> bool:
+    """Dispatch email via Resend REST API (https://api.resend.com/emails)."""
+    if not api_key or not to_email:
+        return False
+    payload: Dict[str, Any] = {
+        "from": from_email,
+        "to": [to_email],
+        "subject": subject,
+        "html": html_content,
+    }
+    if text_content:
+        payload["text"] = text_content
+    if reply_to:
+        payload["reply_to"] = reply_to
+    try:
+        with httpx.Client(timeout=12.0) as client:
+            r = client.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+            )
+        if 200 <= r.status_code < 300:
+            logger.info("Resend email delivered to %s (id=%s)", to_email, r.json().get("id"))
+            return True
+        logger.warning("Resend API error %s for %s: %s", r.status_code, to_email, r.text[:250])
+        return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Resend HTTP call failed for %s: %s", to_email, e)
+        return False
+
+
 def send_email_alert(
     *,
     to_email: str,
@@ -100,38 +144,97 @@ def send_email_alert(
     db: Optional[Session] = None,
     company_id: Optional[str] = None,
 ) -> bool:
-    """Send rich HTML email alert to owner inbox via SMTP."""
+    """Send rich HTML email alert via Company Custom SMTP/Resend, or Master Resend API, or Global SMTP."""
     if not to_email or not subject or not html_content:
         return False
 
+    # 1. Check company-specific custom Integrations (SMTP or Resend BYOK)
+    custom_smtp_cfg = None
+    custom_resend_key = ""
+    custom_resend_from = ""
+    if db and company_id:
+        try:
+            from models import Integration
+            smtp_int = db.query(Integration).filter(
+                Integration.app_name == "smtp",
+                Integration.company_id == company_id,
+                Integration.enabled == True,
+            ).first()
+            if smtp_int and smtp_int.api_key:
+                custom_smtp_cfg = json.loads(smtp_int.api_key)
+
+            resend_int = db.query(Integration).filter(
+                Integration.app_name == "resend",
+                Integration.company_id == company_id,
+                Integration.enabled == True,
+            ).first()
+            if resend_int and resend_int.api_key:
+                custom_resend_key = resend_int.api_key.strip()
+                custom_resend_from = (resend_int.secret_key or "").strip()
+        except Exception as e:
+            logger.debug("Could not read company email integration config: %s", e)
+
+    # 1A. Company Custom Resend Key
+    if custom_resend_key:
+        from_addr = custom_resend_from or os.environ.get("RESEND_FROM_EMAIL", "ParshAgent Alerts <alerts@parshwebcraft.in>").strip()
+        if _send_via_resend(
+            api_key=custom_resend_key,
+            from_email=from_addr,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=text_content,
+        ):
+            return True
+
+    # 1B. Company Custom SMTP
+    if custom_smtp_cfg and custom_smtp_cfg.get("username") and custom_smtp_cfg.get("password"):
+        host = custom_smtp_cfg.get("host", "smtp.gmail.com")
+        port = int(custom_smtp_cfg.get("port", 587))
+        username = custom_smtp_cfg.get("username", "")
+        password = custom_smtp_cfg.get("password", "")
+        sender = custom_smtp_cfg.get("sender") or username
+        try:
+            msg = MIMEMultipart("alternative")
+            msg["From"] = sender
+            msg["To"] = to_email
+            msg["Subject"] = subject
+            plain_text = text_content or html_content.replace("<br/>", "\n").replace("<br>", "\n")
+            msg.attach(MIMEText(plain_text, "plain"))
+            msg.attach(MIMEText(html_content, "html"))
+            server = smtplib.SMTP(host, port, timeout=12)
+            server.starttls()
+            server.login(username, password)
+            server.sendmail(sender, [to_email], msg.as_string())
+            server.quit()
+            logger.info("Owner email alert sent via custom SMTP to %s", to_email)
+            return True
+        except Exception as e:
+            logger.warning("Custom SMTP email delivery to %s failed: %s", to_email, e)
+
+    # 2. Platform Master Resend API Key (.env) — handles all system alerts cleanly for every tenant
+    master_resend_key = os.environ.get("RESEND_API_KEY", "").strip()
+    if master_resend_key:
+        master_from = os.environ.get("RESEND_FROM_EMAIL", "ParshAgent Alerts <alerts@parshwebcraft.in>").strip()
+        if _send_via_resend(
+            api_key=master_resend_key,
+            from_email=master_from,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=text_content,
+        ):
+            return True
+
+    # 3. Fallback: Global SMTP (.env)
     host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
     port = int(os.environ.get("SMTP_PORT", "587"))
     username = os.environ.get("SMTP_USER", "")
     password = os.environ.get("SMTP_PASS", "")
     sender = os.environ.get("SMTP_FROM", username or "alerts@parshagent.com")
 
-    # Check database Integration table if db available
-    if db:
-        try:
-            from models import Integration
-            q = db.query(Integration).filter(Integration.app_name == "smtp", Integration.enabled == True)
-            if company_id:
-                smtp_int = q.filter(Integration.company_id == company_id).first() or q.first()
-            else:
-                smtp_int = q.first()
-
-            if smtp_int and smtp_int.api_key:
-                cfg = json.loads(smtp_int.api_key)
-                host = cfg.get("host") or host
-                port = int(cfg.get("port") or port)
-                username = cfg.get("username") or username
-                password = cfg.get("password") or password
-                sender = cfg.get("sender") or sender
-        except Exception as e:
-            logger.debug("Could not read SMTP integration config: %s", e)
-
     if not username or not password:
-        logger.info("SMTP credentials not configured — skipping email delivery to %s", to_email)
+        logger.info("Neither Resend nor SMTP configured — skipping email delivery to %s", to_email)
         return False
 
     try:
