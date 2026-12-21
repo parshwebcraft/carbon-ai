@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Lead, WhatsappMessage, User, AiAgentConfig, WhatsAppAccount, Company, Quotation
 from deps import get_current_user
-from services import whatsapp_cloud, llm, pdf_generator, alert_service
+from services import whatsapp_cloud, llm, pdf_generator, alert_service, otp_guard
 
 logger = logging.getLogger("facets.whatsapp")
 router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
@@ -316,7 +316,10 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
             except Exception as e_vid:
                 logger.error("Failed to download inbound WhatsApp video: %s", e_vid)
 
-        # Persist inbound
+        # Persist inbound (Pre-LLM OTP Shield check before storage, notifications, or AI)
+        is_otp_msg = otp_guard.is_otp_or_verification_msg(inbound_text)
+        stored_message = otp_guard.redact_sensitive_otp(inbound_text) if is_otp_msg else inbound_text
+
         button_id = it.get("button_id")
         button_title = it.get("button_title")
         interactive_type = it.get("interactive_type")
@@ -328,7 +331,7 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
             lead_id=lead.id,
             company_id=lead.company_id,
             direction="in",
-            message=inbound_text,
+            message=stored_message,
             media_type=media_type_val,
             media_url=media_url_val,
             media_filename=it.get("media_filename") or (f"voice_{lead.id}.ogg" if media_type_val == "audio" else None),
@@ -340,6 +343,24 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
         lead.last_customer_message_at = datetime.now(timezone.utc)
         if getattr(lead, "drip_status", None) == "active":
             lead.drip_status = "stopped"
+
+        if is_otp_msg:
+            if is_new_lead:
+                lead.status = "System / OTP"
+                lead.ai_bot_paused = True
+                lead.drip_status = "paused"
+                lead.ai_bot_handover_reason = "Automated OTP / verification sender blocked by OTP Shield"
+                lead.notes = "Auto-blocked OTP / verification code to protect client credentials."
+            db.add(WhatsappMessage(
+                lead_id=lead.id,
+                company_id=lead.company_id,
+                direction="note",
+                message="[INTERNAL NOTE] 🔐 OTP Shield: Verification code redacted. Message was NOT sent to AI/LLM and NO reply was dispatched.",
+            ))
+            db.commit()
+            db.refresh(w_msg)
+            logger.info("OTP Shield blocked AI & alerts for lead %s (%s)", lead.id, phone)
+            continue
 
         # Attribute reply to recent broadcast if applicable
         try:

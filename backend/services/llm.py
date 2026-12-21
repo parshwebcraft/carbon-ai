@@ -149,13 +149,18 @@ def whatsapp_reply(lead: dict, history: list[dict], custom_knowledge: str = None
 
     history: [{direction:"in|out", message:"..."}] oldest first.
     """
+    from services.otp_guard import redact_sensitive_otp
+
     convo_lines = []
     last_inbound = ""
     for m in history[-12:]:
+        if m.get("direction") == "note":
+            continue
         who = "Customer" if m.get("direction") == "in" else "Agent"
-        convo_lines.append(f"{who}: {m.get('message')}")
+        safe_msg = redact_sensitive_otp(m.get("message") or "")
+        convo_lines.append(f"{who}: {safe_msg}")
         if m.get("direction") == "in":
-            last_inbound = (m.get("message") or "").strip()
+            last_inbound = safe_msg.strip()
 
     name = lead.get("name") or "there"
 
@@ -380,13 +385,15 @@ def translate_text(text: str, target_lang: str = "English") -> str:
 
 def summarize_whatsapp_conversation(lead: dict, history: list[dict]) -> dict:
     """Generate a concise executive summary, intent, and next action from WhatsApp history."""
+    from services.otp_guard import redact_sensitive_otp
+
     convo_lines = []
     inbound_msgs = []
     for m in history[-20:]:
         if m.get("direction") == "note":
             continue
         who = "Customer" if m.get("direction") == "in" else "AI Bot"
-        txt = (m.get("message") or "").strip()
+        txt = redact_sensitive_otp((m.get("message") or "").strip())
         if txt:
             convo_lines.append(f"{who}: {txt[:400]}")
             if m.get("direction") == "in":
