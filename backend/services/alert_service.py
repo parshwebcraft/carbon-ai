@@ -731,3 +731,37 @@ def bg_inbound_msg_push(lead_id: int, preview: str) -> None:
         logger.warning("bg_inbound_msg_push failed for lead %s: %s", lead_id, e)
     finally:
         db.close()
+
+
+def bg_quiet_shield_bell(
+    lead_id: int,
+    title: str,
+    message: str,
+    category: str = "shield",
+) -> None:
+    """Create a single quiet In-App Bell notification for Hiring/Vendor shielded messages (no email/push spam)."""
+    from database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        lead = db.query(Lead).filter(Lead.id == lead_id).first()
+        if not lead:
+            return
+        q = db.query(User).filter(User.is_active == True)
+        if lead.company_id:
+            q = q.filter(User.company_id == lead.company_id)
+        users = q.all() or db.query(User).filter(User.is_active == True).all()
+        for u in users:
+            db.add(Notification(
+                user_id=u.id,
+                title=title[:200],
+                message=(message or "")[:240],
+                link=f"/whatsapp?lead={lead.id}",
+                category=category,
+                is_read=False,
+            ))
+        db.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.warning("bg_quiet_shield_bell failed for lead %s: %s", lead_id, e)
+    finally:
+        db.close()

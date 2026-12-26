@@ -66,7 +66,7 @@ def run_drip_cycle_sync() -> int:
             .filter(
                 Lead.drip_status.in_(["active", None]),
                 Lead.ai_bot_paused == False,
-                Lead.status.notin_(["Won", "Lost", "Needs human", "System / OTP"]),
+                Lead.status.notin_(["Won", "Lost", "Needs human", "System / OTP", "System / Bot", "Hiring / Candidate", "Vendor / Pitch"]),
                 Lead.phone != None,
                 Lead.phone != "",
             )
@@ -245,7 +245,7 @@ def run_chat_summary_digest_sync() -> int:
             .filter(
                 Lead.last_customer_message_at != None,
                 Lead.last_customer_message_at >= cutoff_recent,
-                Lead.status != "System / OTP",
+                Lead.status.notin_(["System / OTP", "System / Bot", "Hiring / Candidate", "Vendor / Pitch"]),
             )
             .all()
         )

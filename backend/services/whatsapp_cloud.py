@@ -727,6 +727,7 @@ def parse_inbound(payload: dict) -> list[dict]:
                     "from_number": wa_id,
                     "name": contacts.get(wa_id),
                     "message": body,
+                    "msg_type": mtype,
                     "wa_message_id": msg.get("id"),
                     "ts": msg.get("timestamp"),
                     "phone_number_id": phone_number_id,

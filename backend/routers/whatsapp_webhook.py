@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Lead, WhatsappMessage, User, AiAgentConfig, WhatsAppAccount, Company, Quotation
 from deps import get_current_user
-from services import whatsapp_cloud, llm, pdf_generator, alert_service, otp_guard
+from services import whatsapp_cloud, llm, pdf_generator, alert_service, otp_guard, inbound_guard
 
 logger = logging.getLogger("facets.whatsapp")
 router = APIRouter(prefix="/whatsapp", tags=["whatsapp"])
@@ -187,6 +187,11 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
         return {"ok": True, "received": 0}
 
     for it in items:
+        # 0A. Skip non-human Meta webhook event types ([unsupported], [reaction], etc.)
+        if inbound_guard.is_ignored_system_type(it.get("msg_type"), it.get("message")):
+            logger.info("Ignoring non-human WhatsApp event type=%s from %s", it.get("msg_type"), it.get("from_number"))
+            continue
+
         phone = it["from_number"]
         phone_number_id = it.get("phone_number_id")
 
@@ -382,7 +387,77 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
         db.commit()
         db.refresh(w_msg)
 
-        # Real-time Push + Bell + Email Notification on every new lead / inbound message
+        # Pre-LLM Rule Shields (External Bot/IVR, Hiring/Resume/CV, Cold Vendor Sales Pitch)
+        if inbound_guard.is_external_bot_message(inbound_text):
+            lead.status = "System / Bot"
+            lead.ai_bot_paused = True
+            lead.drip_status = "paused"
+            lead.ai_bot_handover_reason = "Automated external bot/IVR detected by Inbound Shield"
+            db.add(WhatsappMessage(
+                lead_id=lead.id,
+                company_id=lead.company_id,
+                direction="note",
+                message="[INTERNAL NOTE] 🤖 Inbound Shield: Automated IVR/promo bot detected. AI auto-reply & drips paused.",
+            ))
+            db.commit()
+            logger.info("Inbound Shield blocked external bot for lead %s (%s)", lead.id, phone)
+            continue
+
+        if inbound_guard.is_job_or_hiring_message(
+            inbound_text,
+            media_filename=it.get("media_filename"),
+            media_caption=it.get("media_caption"),
+        ):
+            lead.status = "Hiring / Candidate"
+            lead.ai_bot_paused = True
+            lead.drip_status = "paused"
+            lead.ai_bot_handover_reason = "Job seeker / Resume / Vacancy message — AI reply disabled"
+            db.add(WhatsappMessage(
+                lead_id=lead.id,
+                company_id=lead.company_id,
+                direction="note",
+                message="[INTERNAL NOTE] 📄 Inbound Shield: Job application / Resume detected. AI bot & drips paused.",
+            ))
+            db.commit()
+            try:
+                background_tasks.add_task(
+                    alert_service.bg_quiet_shield_bell,
+                    lead.id,
+                    f"📄 Job Application / Resume: {lead.name}",
+                    inbound_text,
+                    "hiring",
+                )
+            except Exception as e_n:
+                logger.warning("Quiet hiring bell failed: %s", e_n)
+            logger.info("Inbound Shield blocked hiring/resume lead %s (%s)", lead.id, phone)
+            continue
+
+        if inbound_guard.is_cold_vendor_pitch(inbound_text):
+            lead.status = "Vendor / Pitch"
+            lead.ai_bot_paused = True
+            lead.drip_status = "paused"
+            lead.ai_bot_handover_reason = "Third-party vendor / sales pitch detected — AI reply disabled"
+            db.add(WhatsappMessage(
+                lead_id=lead.id,
+                company_id=lead.company_id,
+                direction="note",
+                message="[INTERNAL NOTE] 🏷️ Inbound Shield: Third-party vendor / sales pitch detected. AI bot & drips paused.",
+            ))
+            db.commit()
+            try:
+                background_tasks.add_task(
+                    alert_service.bg_quiet_shield_bell,
+                    lead.id,
+                    f"🏷️ Vendor / Sales Pitch: {lead.name}",
+                    inbound_text,
+                    "vendor",
+                )
+            except Exception as e_n:
+                logger.warning("Quiet vendor bell failed: %s", e_n)
+            logger.info("Inbound Shield blocked vendor pitch lead %s (%s)", lead.id, phone)
+            continue
+
+        # Real-time Push + Bell + Email Notification on genuine new lead / inbound message
         try:
             if is_new_lead:
                 background_tasks.add_task(
@@ -830,15 +905,80 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
         history = (db.query(WhatsappMessage)
                      .filter(WhatsappMessage.lead_id == lead.id)
                      .order_by(WhatsappMessage.created_at.asc()).all())
+
+        # Anti-Loop & Rapid-Fire Burst Circuit Breaker
+        should_break, loop_reason = inbound_guard.check_loop_or_rate_limit(history, inbound_text)
+        if should_break:
+            lead.ai_bot_paused = True
+            lead.drip_status = "paused"
+            lead.ai_bot_handover_reason = loop_reason
+            db.add(WhatsappMessage(
+                lead_id=lead.id,
+                company_id=lead.company_id,
+                direction="note",
+                message=f"[INTERNAL NOTE] 🛑 Anti-Loop Shield: {loop_reason}. AI auto-reply paused.",
+            ))
+            db.commit()
+            try:
+                background_tasks.add_task(
+                    alert_service.bg_quiet_shield_bell,
+                    lead.id,
+                    f"🛑 AI Bot Paused (Loop Guard): {lead.name}",
+                    loop_reason,
+                    "shield",
+                )
+            except Exception as e_n:
+                logger.warning("Loop guard bell failed: %s", e_n)
+            logger.warning("Anti-Loop Shield paused lead %s (%s): %s", lead.id, phone, loop_reason)
+            continue
+
         knowledge = agent_cfg.knowledge_chunks if (agent_cfg and agent_cfg.enabled) else None
+        ai_gate_res = None
+        reply = None
         try:
-            reply = llm.whatsapp_reply(
+            ai_gate_res = llm.whatsapp_smart_reply(
                 {"name": lead.name, "city": lead.city,
                  "customer_type": lead.customer_type, "budget": lead.budget,
                  "status": lead.status},
                 [{"direction": m.direction, "message": m.message} for m in history],
                 custom_knowledge=knowledge,
             )
+            if ai_gate_res and not ai_gate_res.get("should_reply", True):
+                cat = ai_gate_res.get("category", "AUTOMATED_SYSTEM")
+                reason = ai_gate_res.get("reason") or f"Blocked by AI Gatekeeper ({cat})"
+                status_map = {
+                    "JOB_SEEKER": ("Hiring / Candidate", f"📄 Job Application / Resume: {lead.name}", "hiring"),
+                    "VENDOR_SELLER_PITCH": ("Vendor / Pitch", f"🏷️ Vendor / Sales Pitch: {lead.name}", "vendor"),
+                    "AUTOMATED_SYSTEM": ("System / Bot", f"🤖 Automated Bot Blocked: {lead.name}", "shield"),
+                }
+                new_status, bell_title, bell_cat = status_map.get(
+                    cat, ("System / Bot", f"🤖 Auto-Blocked: {lead.name}", "shield")
+                )
+                lead.status = new_status
+                lead.ai_bot_paused = True
+                lead.drip_status = "paused"
+                lead.ai_bot_handover_reason = reason
+                db.add(WhatsappMessage(
+                    lead_id=lead.id,
+                    company_id=lead.company_id,
+                    direction="note",
+                    message=f"[INTERNAL NOTE] 🛡️ AI Intent Gatekeeper ({cat}): {reason}. AI bot & drips paused.",
+                ))
+                db.commit()
+                if cat in ("JOB_SEEKER", "VENDOR_SELLER_PITCH"):
+                    try:
+                        background_tasks.add_task(
+                            alert_service.bg_quiet_shield_bell,
+                            lead.id,
+                            bell_title,
+                            inbound_text,
+                            bell_cat,
+                        )
+                    except Exception as e_n:
+                        logger.warning("Gatekeeper quiet bell failed: %s", e_n)
+                logger.info("AI Intent Gatekeeper blocked lead %s (%s) as %s", lead.id, phone, cat)
+                continue
+            reply = (ai_gate_res or {}).get("reply")
         except Exception as e:  # noqa: BLE001
             logger.warning("AI reply failed: %s", e)
             reply = None
@@ -969,13 +1109,9 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                     lead.status = "Proposal Requested"
                     db.commit()
 
-            # Auto-share brochure PDF if customer asks for brochure/profile/portfolio (ParshWebCraft only)
+            # Auto-share brochure PDF ONLY when customer genuinely asks for OUR brochure/profile/portfolio (ignores URLs)
             is_pwc_lead = lead.company_id in ("parshwebcraft-default", "6186bed7-71bb-4532-abb9-b83542ae8530")
-            brochure_keywords = [
-                "brochure", "profile", "portfolio", "catalog", "services pdf",
-                "brochure bhej", "profile bhej", "service list"
-            ]
-            if is_pwc_lead and any(bk in inbound_lower for bk in brochure_keywords):
+            if is_pwc_lead and inbound_guard.wants_company_brochure(inbound_text):
                 try:
                     b_path = pdf_generator.generate_agency_brochure_pdf()
                     public_base = os.environ.get("PUBLIC_BASE_URL", "https://api.parshagent.com").rstrip("/")

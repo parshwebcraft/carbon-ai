@@ -2,6 +2,7 @@
 import os
 import json
 import logging
+import re
 from typing import List, Dict, Optional
 from openai import OpenAI
 from dotenv import load_dotenv
@@ -130,11 +131,11 @@ AGENCY_SYSTEM = (
     "4. DO NOT PUSH CALLS OR MEETINGS PREMATURELY:\n"
     "   - NEVER push a phone call or meeting unless the customer specifically asks for a call or explicitly asks how to proceed.\n"
     "   - If the customer says 'call baad me', 'call last me', or wants to discuss here: respect it 100% and stay focused on understanding their requirements.\n\n"
-    "5. STRICT PRICING & QUOTATION GUARDRAIL (NEVER INVENT OR FABRICATE RATES):\n"
-    "   - NEVER make up or quote random prices, packages, or rupee amounts out of thin air (like ₹15,000 or ₹25,000).\n"
-    "   - When the customer asks for rates, packages, or pricing:\n"
-    "     Explain politely that packages are customized based on their specific business needs (e.g., post frequency, creative design style, ad budget) so they get the best ROI.\n"
-    "     Tell them that our team will connect with them directly with a tailored proposal and exact pricing.\n\n"
+    "5. STRICT PRICING & QUOTATION GUARDRAIL (ZERO PRICES IN CHAT):\n"
+    "   - NEVER quote, guess, or mention specific rupee/dollar amounts, price numbers, or price ranges in chat (even if the customer insists on starter/basic package pricing).\n"
+    "   - Only mention a specific price if that exact fixed number is explicitly written in the Agency Knowledge Base.\n"
+    "   - Whenever the customer asks for rates, packages, charges, or pricing:\n"
+    "     Explain politely that pricing is customized based on their exact features, scope, and deliverables so they get the best ROI, and our team will connect with them directly with a tailored quotation.\n\n"
     "6. NATURAL HUMAN CHAT STYLE:\n"
     "   - Match the customer's language naturally (casual Hinglish or Indian English).\n"
     "   - Speak like a friendly tech consultant (e.g., 'Shopify', 'custom website', 'designs', 'products', 'features').\n"
@@ -143,11 +144,30 @@ AGENCY_SYSTEM = (
     "   - Only ask ONE question at a time so the customer can reply easily."
 )
 
+_PRICE_NUMBER_RE = re.compile(
+    r"(?:₹|rs\.?|inr|\$)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:k|lakh|lakhs|lac|cr))?|\b\d{1,3},\d{3}(?:,\d{3})?\b|\b\d+\s*(?:lakh|lakhs|lac)\b",
+    re.IGNORECASE,
+)
 
-def whatsapp_reply(lead: dict, history: list[dict], custom_knowledge: str = None) -> str:
-    """Generate a contextual WhatsApp reply for a lead.
 
-    history: [{direction:"in|out", message:"..."}] oldest first.
+def _sanitize_unapproved_pricing(reply: str, custom_knowledge: Optional[str]) -> str:
+    """Block any fabricated or unwanted currency amounts when KB has no explicit fixed prices."""
+    if not reply:
+        return reply
+    kb_has_prices = bool(custom_knowledge and _PRICE_NUMBER_RE.search(custom_knowledge))
+    if not kb_has_prices and _PRICE_NUMBER_RE.search(reply):
+        return (
+            "Our pricing is tailored based on your exact requirements, design style, and features so you get the best value. "
+            "Could you share a few details about what you need so our team can prepare a custom quote for you?"
+        )
+    return reply
+
+
+def whatsapp_smart_reply(lead: dict, history: list[dict], custom_knowledge: str = None) -> dict:
+    """Classify inbound message intent AND generate reply in a single LLM call.
+
+    Returns:
+        {"category": str, "should_reply": bool, "reason": str, "reply": str}
     """
     from services.otp_guard import redact_sensitive_otp
 
@@ -164,7 +184,7 @@ def whatsapp_reply(lead: dict, history: list[dict], custom_knowledge: str = None
 
     name = lead.get("name") or "there"
 
-    # Try calling LLM first
+    # Try single-pass AI Gatekeeper + Reply
     try:
         system_prompt = AGENCY_SYSTEM
         if custom_knowledge and custom_knowledge.strip():
@@ -172,30 +192,67 @@ def whatsapp_reply(lead: dict, history: list[dict], custom_knowledge: str = None
 
         user_prompt = (
             f"Customer name: {name}\n\n"
-            f"Conversation history:\n" + "\n".join(convo_lines) +
-            "\n\nRespond directly to the customer's last message. Keep it conversational, brief (1-2 sentences), and follow the guidelines above. Write ONLY your message with no quotation marks or prefixes:"
+            f"Conversation history:\n" + "\n".join(convo_lines) + "\n\n"
+            "STEP 1 — CLASSIFY THE SENDER INTENT:\n"
+            "- BUYER_OR_GREETING: Customer is asking to buy OUR products/services, inquiring about our work, saying hi/hello, festival greeting, or chatting as a personal contact.\n"
+            "- JOB_SEEKER: Sender is looking for a job, vacancy, internship, fresher role, freelance work FOR themselves, or sending their resume/CV/portfolio to get hired.\n"
+            "- VENDOR_SELLER_PITCH: Sender is a third-party agency/company/salesperson pitching or selling THEIR OWN service, product, software, marketing, bulk SMS/WhatsApp, loan, sponsorship, or partnership TO US.\n"
+            "- AUTOMATED_SYSTEM: Automated third-party IVR bot, menu bot ('Type 1-3', 'Enter Pincode'), bank/telecom alert, or promo bot.\n\n"
+            "STEP 2 — OUTPUT JSON ONLY:\n"
+            "If category is JOB_SEEKER, VENDOR_SELLER_PITCH, or AUTOMATED_SYSTEM, set should_reply=false and reply=\"\".\n"
+            "If category is BUYER_OR_GREETING, set should_reply=true and write a helpful 1-2 sentence reply following ALL rules above (strictly ZERO pricing numbers unless explicitly in Knowledge Base).\n\n"
+            'Return ONLY valid JSON: {"category": "BUYER_OR_GREETING|JOB_SEEKER|VENDOR_SELLER_PITCH|AUTOMATED_SYSTEM", "should_reply": true|false, "reason": "<short reason>", "reply": "<reply text or empty>"}'
         )
-        return chat([
+
+        data = chat_json([
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
-        ], temperature=0.6, max_tokens=500).strip()
+        ], temperature=0.4, max_tokens=950)
+
+        cat = str(data.get("category") or "BUYER_OR_GREETING").upper().strip()
+        should_reply = bool(data.get("should_reply", True))
+        if cat in ("JOB_SEEKER", "VENDOR_SELLER_PITCH", "AUTOMATED_SYSTEM"):
+            should_reply = False
+
+        reply_txt = str(data.get("reply") or "").strip() if should_reply else ""
+        if reply_txt:
+            reply_txt = _sanitize_unapproved_pricing(reply_txt, custom_knowledge)
+
+        return {
+            "category": cat,
+            "should_reply": should_reply and bool(reply_txt),
+            "reason": str(data.get("reason") or "")[:180],
+            "reply": reply_txt,
+        }
     except Exception as e:
-        logger.warning("LLM API call failed in whatsapp_reply (%s). Using smart fallback reply.", e)
+        logger.warning("LLM API call failed in whatsapp_smart_reply (%s). Using smart fallback reply.", e)
         text_lower = last_inbound.lower()
         if any(w in text_lower for w in ["diwali", "deepawali", "deepavali", "happy diwali", "shubh deepawali", "same to you", "wishing you"]):
-            return f"Thank you so much, {name}! Wishing you and your family a very Happy & Prosperous Diwali! 🪔✨ May this year bring endless happiness, good health, and success to your home!"
+            fallback = f"Thank you so much, {name}! Wishing you and your family all the very best! 🌟"
         elif any(w in text_lower for w in ["kaise ho", "kaisa hai", "kese ho", "sab theek", "sab badhiya", "bhaiya", "gauransh"]):
-            return f"Main ekdum badhiya hoon! Aap bataiye aap kaise hain? Aur Happy Diwali aapko aur family ko! 🌟"
+            fallback = "Main ekdum badhiya hoon! Aap bataiye aap kaise hain?"
         elif any(w in text_lower for w in ["okk", "ok", "okay", "thik", "theek", "thanks", "thank you", "dhanyawad", "sure", "done", "got it"]):
-            return f"Thank you, {name}! Wishing you a wonderful celebration. Feel free to connect anytime!"
+            fallback = f"Thank you, {name}! Feel free to reach out anytime."
         elif any(w in text_lower for w in ["hi", "hello", "hey", "namaste", "start"]):
-            return f"Hi {name}, thanks for reaching out! Happy Diwali to you and family. How can I help you today?"
-        elif any(w in text_lower for w in ["price", "cost", "budget", "package", "rate"]):
-            return f"Hi {name}, our packages are customized based on your requirements. Would tomorrow at 3 PM work for a quick 10-minute discovery call?"
+            fallback = f"Hi {name}, thanks for reaching out! How can we help you today?"
+        elif any(w in text_lower for w in ["price", "cost", "budget", "package", "rate", "charges"]):
+            fallback = f"Hi {name}, our pricing is customized based on your exact requirements. Could you share a bit more about what you're looking for so our team can prepare a tailored quote?"
         elif any(w in text_lower for w in ["call", "meet", "meeting", "talk", "discuss"]):
-            return f"Sure {name}! We'd love to connect. Please share your convenient date and time, or drop your phone number."
+            fallback = f"Sure {name}! We'd love to connect. Please share your convenient date and time."
         else:
-            return f"Hi {name}, thank you for your message! Our team has received it and will follow up with you shortly. Have a great day!"
+            fallback = f"Hi {name}, thank you for your message! Our team has received it and will follow up with you shortly."
+        return {
+            "category": "BUYER_OR_GREETING",
+            "should_reply": True,
+            "reason": "fallback",
+            "reply": fallback,
+        }
+
+
+def whatsapp_reply(lead: dict, history: list[dict], custom_knowledge: str = None) -> str:
+    """Backward-compatible helper returning only the reply string."""
+    res = whatsapp_smart_reply(lead, history, custom_knowledge=custom_knowledge)
+    return res.get("reply") or ""
 
 
 def call_insights(call: dict, lead: dict) -> dict:
