@@ -490,9 +490,37 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
             logger.error("Failed to trigger whatsapp_inbound automation: %s", e)
 
         # 0. Handle Interactive Button Clicks if customer tapped a quick reply button
-        if button_id:
+        if button_id or (inbound_text or "").strip().lower() in ("stop", "unsubscribe", "opt out"):
             btn_id_lower = (button_id or "").lower()
             btn_title_lower = (button_title or "").lower()
+            txt_clean_opt = (inbound_text or "").strip().lower()
+
+            # 00. Customer tapped "STOP" or sent STOP/Unsubscribe
+            if btn_title_lower == "stop" or "stop" in btn_id_lower or "unsubscribe" in btn_id_lower or txt_clean_opt in ("stop", "unsubscribe", "opt out"):
+                lead.status = "Opted Out"
+                lead.ai_bot_paused = True
+                lead.drip_status = "paused"
+                lead.ai_bot_handover_reason = "Customer clicked STOP / Opted out"
+                db.add(WhatsappMessage(
+                    lead_id=lead.id,
+                    company_id=lead.company_id,
+                    direction="note",
+                    message="[INTERNAL NOTE] 🚫 Customer opted out (STOP). AI bot & follow-up drips paused.",
+                ))
+                opt_ack = "Understood! You have been opted out from future promotional updates. Wishing you a wonderful year ahead!"
+                try:
+                    if whatsapp_cloud.is_configured():
+                        whatsapp_cloud.send_text(phone, opt_ack, company_id=lead.company_id)
+                except Exception as e:
+                    logger.warning("Failed to send STOP confirmation: %s", e)
+                db.add(WhatsappMessage(
+                    lead_id=lead.id,
+                    company_id=lead.company_id,
+                    direction="out",
+                    message=f"[AI AUTO] {opt_ack}",
+                ))
+                db.commit()
+                continue
 
             # A. Customer tapped "Talk to Human"
             if btn_id_lower in ("btn_human", "btn_talk_human", "btn_agent") or "human" in btn_id_lower or "human" in btn_title_lower:
@@ -535,8 +563,14 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                     logger.warning("Could not dispatch handover dual alert: %s", e)
                 continue
 
-            # B. Customer tapped "Book a Call"
-            if btn_id_lower in ("btn_call", "btn_book_call", "btn_schedule", "btn_discovery_call") or "call" in btn_id_lower or "call" in btn_title_lower:
+            # B. Customer tapped "Book a Call" or "Free Consultation"
+            if (
+                btn_id_lower in ("btn_call", "btn_book_call", "btn_schedule", "btn_discovery_call", "btn_consultation")
+                or "call" in btn_id_lower
+                or "call" in btn_title_lower
+                or "consultation" in btn_id_lower
+                or "consultation" in btn_title_lower
+            ):
                 if lead.status in ("New", "Contacted", None, "Active"):
                     lead.status = "Qualified"
                 call_ack = (
