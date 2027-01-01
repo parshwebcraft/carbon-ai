@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import {
   Bell, BellRing, BellOff, CheckCheck, Volume2, VolumeX,
   MessageCircle, Sparkles, UserPlus, Calendar, AlertTriangle, ExternalLink, Send,
+  PauseCircle, PlayCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import api from "@/lib/api";
@@ -114,9 +115,34 @@ export function NotificationProvider({ children }) {
   const [pushSubscribed, setPushSubscribed] = useState(false);
   const [subscribing, setSubscribing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [alertsPaused, setAlertsPaused] = useState(false);
+  const [togglingAlerts, setTogglingAlerts] = useState(false);
 
   const initialLoadDoneRef = useRef(false);
   const maxSeenIdRef = useRef(0);
+
+  const fetchAlertsStatus = useCallback(async () => {
+    try {
+      const { data } = await api.get("/notifications/alerts-status");
+      setAlertsPaused(Boolean(data?.paused));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleAlertsPaused = async () => {
+    const next = !alertsPaused;
+    setTogglingAlerts(true);
+    try {
+      const { data } = await api.post("/notifications/alerts-status", { paused: next });
+      setAlertsPaused(Boolean(data?.paused));
+      toast.success(next ? "Auto Emails & Alerts Paused (Broadcast Safe Mode)" : "Auto Emails & Alerts Resumed!");
+    } catch {
+      toast.error("Failed to update auto-alerts state");
+    } finally {
+      setTogglingAlerts(false);
+    }
+  };
 
   const toggleSound = () => {
     const next = !soundEnabled;
@@ -241,6 +267,7 @@ export function NotificationProvider({ children }) {
 
   useEffect(() => {
     fetchNotifications();
+    fetchAlertsStatus();
     const timer = setInterval(fetchNotifications, 10000);
     const onFocus = () => fetchNotifications();
     window.addEventListener("focus", onFocus);
@@ -250,7 +277,7 @@ export function NotificationProvider({ children }) {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [fetchNotifications]);
+  }, [fetchNotifications, fetchAlertsStatus]);
 
   // Auto-heal push subscription silently when permission was already granted
   useEffect(() => {
@@ -312,6 +339,9 @@ export function NotificationProvider({ children }) {
         markAllRead,
         sendTestAlert,
         fetchNotifications,
+        alertsPaused,
+        togglingAlerts,
+        toggleAlertsPaused,
       }}
     >
       {children}
@@ -354,6 +384,9 @@ export function NotificationBell({ isDark }) {
     markRead,
     markAllRead,
     sendTestAlert,
+    alertsPaused,
+    togglingAlerts,
+    toggleAlertsPaused,
   } = ctx;
 
   const needsPushEnable = permission !== "granted" || !pushSubscribed;
@@ -432,6 +465,43 @@ export function NotificationBell({ isDark }) {
               </button>
             )}
           </div>
+        </div>
+
+        {/* Auto Emails & Founder Alerts Pause / Resume Bar */}
+        <div
+          className={cn(
+            "px-3.5 py-2 border-b border-slate-100 dark:border-[#1E2D40] flex items-center justify-between gap-2 text-[11px]",
+            alertsPaused
+              ? "bg-amber-50/90 dark:bg-[#291E0D] text-amber-800 dark:text-[#FBBF24]"
+              : "bg-slate-50/70 dark:bg-[#121D2C] text-slate-600 dark:text-[#94A3B8]"
+          )}
+        >
+          <div className="flex items-center gap-1.5 font-medium truncate">
+            {alertsPaused ? (
+              <>
+                <PauseCircle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                <span>Auto Emails &amp; Push Paused</span>
+              </>
+            ) : (
+              <>
+                <PlayCircle className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                <span>Auto Emails &amp; Push Active</span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={togglingAlerts}
+            onClick={toggleAlertsPaused}
+            className={cn(
+              "px-2.5 py-1 rounded-lg font-semibold text-[10px] shrink-0 transition-colors cursor-pointer",
+              alertsPaused
+                ? "bg-emerald-600 hover:bg-emerald-700 text-white"
+                : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-[#FBBF24] border border-amber-500/30"
+            )}
+          >
+            {togglingAlerts ? "..." : alertsPaused ? "Resume Alerts" : "Pause Alerts"}
+          </button>
         </div>
 
         {/* PWA / Browser Push Permission Bar */}

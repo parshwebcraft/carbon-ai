@@ -65,14 +65,70 @@ def _get_owner_contact(db: Session, company_id: Optional[str] = None) -> tuple[s
     return phone, email
 
 
+def are_auto_alerts_paused(db: Optional[Session] = None) -> bool:
+    """Return True if automated emails, founder WhatsApp alerts, and push storms are paused."""
+    env_flag = os.environ.get("AUTO_ALERTS_PAUSED", "").strip().lower()
+    if env_flag in ("true", "1", "yes"):
+        return True
+
+    close_db = False
+    if db is None:
+        try:
+            from database import SessionLocal
+            db = SessionLocal()
+            close_db = True
+        except Exception:
+            return False
+
+    try:
+        from models import Setting
+        row = db.query(Setting).filter(Setting.key == "auto_alerts_paused").first()
+        if row and row.value:
+            data = json.loads(row.value)
+            return bool(data.get("paused", False))
+    except Exception:
+        pass
+    finally:
+        if close_db and db is not None:
+            db.close()
+    return False
+
+
+def set_auto_alerts_paused(paused: bool, db: Optional[Session] = None) -> bool:
+    """Persist global auto-alerts pause state in Setting table."""
+    close_db = False
+    if db is None:
+        from database import SessionLocal
+        db = SessionLocal()
+        close_db = True
+    try:
+        from models import Setting
+        row = db.query(Setting).filter(Setting.key == "auto_alerts_paused").first()
+        val = json.dumps({"paused": bool(paused)})
+        if row:
+            row.value = val
+        else:
+            db.add(Setting(key="auto_alerts_paused", value=val))
+        db.commit()
+        return bool(paused)
+    finally:
+        if close_db and db is not None:
+            db.close()
+
+
 def send_whatsapp_alert(
     *,
     to_phone: str,
     message: str,
     company_id: Optional[str] = None,
+    db: Optional[Session] = None,
 ) -> bool:
     """Send formatted alert text to owner WhatsApp number."""
     if not to_phone or not message:
+        return False
+
+    if are_auto_alerts_paused(db):
+        logger.info("Auto alerts paused — skipping founder WhatsApp alert to %s", to_phone)
         return False
 
     clean_phone = whatsapp_cloud._normalize(to_phone)
@@ -146,6 +202,10 @@ def send_email_alert(
 ) -> bool:
     """Send rich HTML email alert via Company Custom SMTP/Resend, or Master Resend API, or Global SMTP."""
     if not to_email or not subject or not html_content:
+        return False
+
+    if are_auto_alerts_paused(db):
+        logger.info("Auto alerts paused — skipping email alert to %s (%s)", to_email, subject[:60])
         return False
 
     # 1. Check company-specific custom Integrations (SMTP or Resend BYOK)
@@ -294,18 +354,21 @@ def dispatch_notification_and_push(
         logger.warning("Could not persist notification rows: %s", e)
         db.rollback()
 
-    try:
-        push_service.send_push_to_company(
-            db,
-            company_id,
-            title=title,
-            body=message,
-            url=link,
-            tag=tag,
-            category=category,
-        )
-    except Exception as e:
-        logger.warning("Web push dispatch failed: %s", e)
+    if not are_auto_alerts_paused(db):
+        try:
+            push_service.send_push_to_company(
+                db,
+                company_id,
+                title=title,
+                body=message,
+                url=link,
+                tag=tag,
+                category=category,
+            )
+        except Exception as e:
+            logger.warning("Web push dispatch failed: %s", e)
+    else:
+        logger.info("Auto alerts paused — suppressed Web Push for '%s'", title)
 
     return created
 

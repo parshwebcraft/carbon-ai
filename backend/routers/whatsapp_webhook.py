@@ -658,7 +658,7 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                 try:
                     clean_phone = whatsapp_cloud._normalize(phone)
                     clean_founder = whatsapp_cloud._normalize(founder_num)
-                    if clean_founder and clean_founder != clean_phone:
+                    if not alert_service.are_auto_alerts_paused(db) and clean_founder and clean_founder != clean_phone:
                         background_tasks.add_task(whatsapp_cloud.send_text, founder_num, alert_text)
                 except Exception as e:
                     logger.warning("Could not schedule founder alert: %s", e)
@@ -783,7 +783,7 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                 try:
                     clean_phone = whatsapp_cloud._normalize(phone)
                     clean_founder = whatsapp_cloud._normalize(founder_num)
-                    if clean_founder and clean_founder != clean_phone:
+                    if not alert_service.are_auto_alerts_paused(db) and clean_founder and clean_founder != clean_phone:
                         background_tasks.add_task(whatsapp_cloud.send_text, founder_num, alert_text)
                 except Exception as e:
                     logger.warning("Could not schedule founder alert: %s", e)
@@ -868,7 +868,7 @@ async def receive(request: Request, background_tasks: BackgroundTasks, db: Sessi
                 try:
                     clean_phone = whatsapp_cloud._normalize(phone)
                     clean_founder = whatsapp_cloud._normalize(founder_num)
-                    if clean_founder and clean_founder != clean_phone:
+                    if not alert_service.are_auto_alerts_paused(db) and clean_founder and clean_founder != clean_phone:
                         background_tasks.add_task(whatsapp_cloud.send_text, founder_num, alert_text)
                 except Exception as e:
                     logger.warning("Could not schedule founder alert: %s", e)

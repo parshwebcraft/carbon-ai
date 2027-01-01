@@ -26,6 +26,25 @@ class PushUnsubscribeIn(BaseModel):
     endpoint: str
 
 
+class AlertsStatusIn(BaseModel):
+    paused: bool
+
+
+@router.get("/alerts-status")
+def get_alerts_status(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return {"paused": alert_service.are_auto_alerts_paused(db)}
+
+
+@router.post("/alerts-status")
+def update_alerts_status(
+    payload: AlertsStatusIn,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    state = alert_service.set_auto_alerts_paused(payload.paused, db)
+    return {"ok": True, "paused": state}
+
+
 @router.get("", response_model=List[NotificationOut])
 def list_notifications(db: Session = Depends(get_db), me: User = Depends(get_current_user)):
     items = (db.query(Notification)

@@ -240,6 +240,7 @@ def run_chat_summary_digest_sync() -> int:
     db = SessionLocal()
 
     try:
+        is_paused = alert_service.are_auto_alerts_paused(db)
         recent_leads = (
             db.query(Lead)
             .filter(
@@ -250,7 +251,7 @@ def run_chat_summary_digest_sync() -> int:
             .all()
         )
         for lead in recent_leads:
-            if sent_summaries >= 10:
+            if not is_paused and sent_summaries >= 10:
                 break
             msgs = (
                 db.query(WhatsappMessage)
@@ -271,6 +272,13 @@ def run_chat_summary_digest_sync() -> int:
 
             idle_seconds = (now - _aware(latest_msg.created_at)).total_seconds()
             if idle_seconds < 240:  # Wait 4 minutes of quiet so multi-turn chat finishes
+                continue
+
+            # If alerts are paused (e.g. during broadcast), mark watermark so no backlog floods later
+            if is_paused:
+                lead.last_summary_msg_id = latest_msg.id
+                lead.last_summary_sent_at = now
+                db.commit()
                 continue
 
             summary_data = llm.summarize_whatsapp_conversation(
