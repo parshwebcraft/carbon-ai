@@ -104,27 +104,34 @@ const SOURCE_OPTIONS = [
   "Google Ads",
 ];
 
+const EMPTY_LEAD_IDS = [];
+
 export default function WhatsAppBroadcastModal({
   open,
   onOpenChange,
-  preselectedLeadIds = [],
+  preselectedLeadIds = EMPTY_LEAD_IDS,
   initialTargetMode = null,
   onSuccess,
 }) {
   const [campaignName, setCampaignName] = useState("Parsh Web Craft Broadcast");
   const [targetMode, setTargetMode] = useState(() => {
-    if (initialTargetMode) return initialTargetMode;
     if (preselectedLeadIds && preselectedLeadIds.length > 0) return "selected";
+    if (initialTargetMode) return initialTargetMode;
     return "excel"; // Default to Excel upload for easy discoverability!
   });
 
+  const preselectedCount = preselectedLeadIds?.length || 0;
+
   useEffect(() => {
-    if (initialTargetMode) {
-      setTargetMode(initialTargetMode);
-    } else if (preselectedLeadIds && preselectedLeadIds.length > 0) {
+    if (!open) return;
+    if (preselectedCount > 0) {
       setTargetMode("selected");
+    } else if (initialTargetMode) {
+      setTargetMode(initialTargetMode);
+    } else {
+      setTargetMode("excel");
     }
-  }, [initialTargetMode, preselectedLeadIds, open]);
+  }, [open, initialTargetMode, preselectedCount]);
   const [selectedStatuses, setSelectedStatuses] = useState([]);
   const [selectedSources, setSelectedSources] = useState([]);
 
@@ -235,17 +242,12 @@ export default function WhatsAppBroadcastModal({
   }
 
 
-  useEffect(() => {
-    if (preselectedLeadIds && preselectedLeadIds.length > 0) {
-      setTargetMode("selected");
-    } else {
-      setTargetMode("all");
-    }
-  }, [preselectedLeadIds]);
-
   // Fetch live audience preview
   useEffect(() => {
-    if (!open) return;
+    if (!open || targetMode === "excel") {
+      setPreviewLoading(false);
+      return;
+    }
 
     let leadIdsParam = null;
     let statusParam = null;
@@ -324,7 +326,7 @@ export default function WhatsAppBroadcastModal({
       toast.error("Message body cannot be empty");
       return;
     }
-    if (audienceCount === 0) {
+    if (targetMode !== "excel" && audienceCount === 0) {
       toast.error("No active leads found for this target audience");
       return;
     }
@@ -520,24 +522,24 @@ export default function WhatsAppBroadcastModal({
               {/* Target Audience Selector */}
               <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/70 space-y-3">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <label className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
                     <Users className="w-3.5 h-3.5 text-emerald-600" />
                     <span>Target Audience Source *</span>
                   </label>
-                  <span className="text-[11px] text-slate-500">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
                     Step 1: Choose Contacts Source
                   </span>
                 </div>
 
                 {/* 2 Big Visible Source Segment Tabs */}
-                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/80 rounded-xl text-xs font-semibold">
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/80 dark:bg-slate-800/90 rounded-xl text-xs font-semibold">
                   <button
                     type="button"
                     onClick={() => setTargetMode(preselectedLeadIds.length > 0 ? "selected" : "all")}
-                    className={`py-2 px-3 rounded-lg flex items-center justify-center gap-2 transition-all ${
+                    className={`py-2 px-3 rounded-lg flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       targetMode !== "excel"
-                        ? "bg-white text-slate-900 shadow-sm border border-slate-200 font-bold"
-                        : "text-slate-600 hover:text-slate-900"
+                        ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm border border-slate-200 dark:border-emerald-500/40 font-bold"
+                        : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                     }`}
                   >
                     <Users className="w-4 h-4 text-emerald-600" />
@@ -547,10 +549,10 @@ export default function WhatsAppBroadcastModal({
                   <button
                     type="button"
                     onClick={() => setTargetMode("excel")}
-                    className={`py-2 px-3 rounded-lg flex items-center justify-center gap-2 transition-all ${
+                    className={`py-2 px-3 rounded-lg flex items-center justify-center gap-2 transition-all cursor-pointer ${
                       targetMode === "excel"
                         ? "bg-emerald-600 text-white shadow-sm font-bold ring-2 ring-emerald-500/30"
-                        : "text-slate-600 hover:text-slate-900"
+                        : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
                     }`}
                   >
                     <FileSpreadsheet className="w-4 h-4" />
@@ -602,19 +604,19 @@ export default function WhatsAppBroadcastModal({
 
                 {/* Excel / CSV Upload Section */}
                 {targetMode === "excel" && (
-                  <div className="space-y-3 pt-2 border-t border-slate-200/80">
+                  <div className="space-y-3 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
                     {/* Columns explanation alert box */}
-                    <div className="bg-emerald-50/80 border border-emerald-200/90 rounded-xl p-3 text-xs space-y-1.5">
+                    <div className="bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/90 dark:border-emerald-700/50 rounded-xl p-3 text-xs space-y-1.5">
                       <div className="flex items-center justify-between flex-wrap gap-2">
-                        <span className="font-bold text-emerald-900 flex items-center gap-1.5">
-                          <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                        <span className="font-bold text-emerald-900 dark:text-emerald-300 flex items-center gap-1.5">
+                          <FileSpreadsheet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
                           <span>Spreadsheet Columns Required</span>
                         </span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
                             onClick={() => downloadSample("xlsx")}
-                            className="text-[11px] bg-white hover:bg-emerald-100 text-emerald-800 font-bold px-2.5 py-1 rounded-lg border border-emerald-300 shadow-2xs flex items-center gap-1 transition"
+                            className="text-[11px] bg-white dark:bg-slate-800 hover:bg-emerald-100 dark:hover:bg-slate-700 text-emerald-800 dark:text-emerald-200 font-bold px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-600/60 shadow-2xs flex items-center gap-1 transition"
                             title="Download Sample Excel (.xlsx) file"
                           >
                             <Download className="w-3.5 h-3.5" />
@@ -623,22 +625,22 @@ export default function WhatsAppBroadcastModal({
                           <button
                             type="button"
                             onClick={() => downloadSample("csv")}
-                            className="text-[11px] text-emerald-700 hover:text-emerald-900 font-semibold underline underline-offset-2 flex items-center gap-1"
+                            className="text-[11px] text-emerald-700 dark:text-emerald-300 hover:text-emerald-900 dark:hover:text-emerald-100 font-semibold underline underline-offset-2 flex items-center gap-1"
                             title="Download Sample CSV file"
                           >
                             <span>CSV</span>
                           </button>
                         </div>
                       </div>
-                      <div className="text-[11px] text-emerald-800 leading-relaxed">
-                        <b>Required Columns:</b> <code className="bg-white/80 px-1 py-0.5 rounded font-mono font-bold text-emerald-950">Name</code>, <code className="bg-white/80 px-1 py-0.5 rounded font-mono font-bold text-emerald-950">Phone</code> (or Mobile/WhatsApp)
+                      <div className="text-[11px] text-emerald-800 dark:text-emerald-200/90 leading-relaxed">
+                        <b>Required Columns:</b> <code className="bg-white/80 dark:bg-slate-800 px-1 py-0.5 rounded font-mono font-bold text-emerald-950 dark:text-emerald-200">Name</code>, <code className="bg-white/80 dark:bg-slate-800 px-1 py-0.5 rounded font-mono font-bold text-emerald-950 dark:text-emerald-200">Phone</code> (or Mobile/WhatsApp)
                         <br />
-                        <b>Optional Columns:</b> <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-emerald-900">City</code>, <code className="bg-white/80 px-1 py-0.5 rounded font-mono text-emerald-900">Company</code>
+                        <b>Optional Columns:</b> <code className="bg-white/80 dark:bg-slate-800 px-1 py-0.5 rounded font-mono text-emerald-900 dark:text-emerald-300">City</code>, <code className="bg-white/80 dark:bg-slate-800 px-1 py-0.5 rounded font-mono text-emerald-900 dark:text-emerald-300">Company</code>
                       </div>
                     </div>
 
                     {/* File Dropzone */}
-                    <div className="border-2 border-dashed border-emerald-400 hover:border-emerald-600 bg-white rounded-2xl p-4 text-center transition-colors shadow-2xs">
+                    <div className="border-2 border-dashed border-emerald-400 dark:border-emerald-600/70 hover:border-emerald-600 dark:hover:border-emerald-400 bg-white dark:bg-slate-900/70 rounded-2xl p-4 text-center transition-colors shadow-2xs">
                       <input
                         type="file"
                         id="excel-broadcast-upload"
@@ -650,7 +652,7 @@ export default function WhatsAppBroadcastModal({
                         htmlFor="excel-broadcast-upload"
                         className="cursor-pointer flex flex-col items-center justify-center gap-2"
                       >
-                        <div className="w-11 h-11 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center shadow-xs">
+                        <div className="w-11 h-11 rounded-2xl bg-emerald-100 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shadow-xs">
                           {excelParsing ? (
                             <Loader2 className="w-5 h-5 animate-spin" />
                           ) : (
@@ -658,10 +660,10 @@ export default function WhatsAppBroadcastModal({
                           )}
                         </div>
                         <div>
-                          <div className="text-xs font-bold text-slate-900">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
                             {excelFile ? excelFile.name : "Click here to choose your Excel (.xlsx) or CSV file"}
                           </div>
-                          <p className="text-[11px] text-slate-500 mt-0.5">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                             Supports Microsoft Excel (.xlsx, .xls) and standard CSV sheets
                           </p>
                         </div>
@@ -671,14 +673,14 @@ export default function WhatsAppBroadcastModal({
                     {/* Parsed Summary & Preview */}
                     {parsedData && (
                       <div className="space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-slate-200 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                            <span className="font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-700/60 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                               <Check className="w-3.5 h-3.5" />
                               <span>{parsedData.valid_count} Valid WhatsApp Contacts</span>
                             </span>
                             {parsedData.invalid_count > 0 && (
-                              <span className="text-slate-500 text-[11px]">
+                              <span className="text-slate-500 dark:text-slate-400 text-[11px]">
                                 ({parsedData.invalid_count} duplicates/empty skipped)
                               </span>
                             )}
@@ -689,25 +691,25 @@ export default function WhatsAppBroadcastModal({
                         </div>
 
                         {/* Sample Rows Table */}
-                        <div className="border border-slate-200 rounded-xl overflow-hidden max-h-36 overflow-y-auto text-[11px]">
+                        <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden max-h-36 overflow-y-auto text-[11px]">
                           <table className="w-full">
-                            <thead className="bg-slate-100 text-slate-600 sticky top-0">
+                            <thead className="bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 sticky top-0">
                               <tr>
                                 <th className="text-left px-2.5 py-1.5 font-semibold">Name</th>
                                 <th className="text-left px-2.5 py-1.5 font-semibold">WhatsApp Phone</th>
                                 <th className="text-left px-2.5 py-1.5 font-semibold">City</th>
                               </tr>
                             </thead>
-                            <tbody className="divide-y divide-slate-100 bg-white">
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 bg-white dark:bg-slate-900">
                               {parsedData.sample.map((s, idx) => (
-                                <tr key={idx} className="hover:bg-slate-50">
-                                  <td className="px-2.5 py-1.5 font-medium text-slate-800 truncate max-w-[120px]">
+                                <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                                  <td className="px-2.5 py-1.5 font-medium text-slate-800 dark:text-slate-200 truncate max-w-[120px]">
                                     {s.name}
                                   </td>
-                                  <td className="px-2.5 py-1.5 font-mono text-emerald-700 font-semibold">
+                                  <td className="px-2.5 py-1.5 font-mono text-emerald-700 dark:text-emerald-400 font-semibold">
                                     {s.phone}
                                   </td>
-                                  <td className="px-2.5 py-1.5 text-slate-500">{s.city || "—"}</td>
+                                  <td className="px-2.5 py-1.5 text-slate-500 dark:text-slate-400">{s.city || "—"}</td>
                                 </tr>
                               ))}
                             </tbody>
@@ -715,12 +717,12 @@ export default function WhatsAppBroadcastModal({
                         </div>
 
                         {/* Save to CRM Leads Checkbox */}
-                        <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer pt-0.5">
+                        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-200 cursor-pointer pt-0.5">
                           <input
                             type="checkbox"
                             checked={saveToLeads}
                             onChange={(e) => setSaveToLeads(e.target.checked)}
-                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5"
+                            className="rounded border-slate-300 dark:border-slate-600 text-emerald-600 focus:ring-emerald-500 h-3.5 w-3.5"
                           />
                           <span>Save new contacts into CRM Leads (Source: Excel Import)</span>
                         </label>
