@@ -11,12 +11,13 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any
 
 from database import SessionLocal
-from models import Lead, WhatsappMessage, AiAgentConfig
+from models import Lead, WhatsappMessage, AiAgentConfig, WhatsAppBroadcast
 from services import whatsapp_cloud
 
 logger = logging.getLogger("facets.scheduler")
 
 CHECK_INTERVAL = int(os.environ.get("AUTOMATION_CHECK_INTERVAL", "300")) # Run check every 5 minutes
+BROADCAST_CHECK_INTERVAL = int(os.environ.get("BROADCAST_CHECK_INTERVAL", "30")) # Check scheduled broadcasts every 30s
 MAX_DRIPS_PER_RUN = int(os.environ.get("AUTOMATION_MAX_PER_RUN", "10"))
 
 # Default Spaced Drip Templates (Can be customized via AiAgentConfig)
@@ -303,14 +304,55 @@ def run_chat_summary_digest_sync() -> int:
         db.close()
 
 
+def run_scheduled_broadcasts_sync() -> int:
+    """Trigger any WhatsAppBroadcast whose scheduled_at timestamp has arrived."""
+    import threading
+    from services.whatsapp_broadcast_runner import run_broadcast_job
+
+    triggered = 0
+    now = datetime.now(timezone.utc)
+    db = SessionLocal()
+    try:
+        pending_broadcasts = (
+            db.query(WhatsAppBroadcast)
+            .filter(
+                WhatsAppBroadcast.status == "scheduled",
+                WhatsAppBroadcast.scheduled_at != None,
+            )
+            .order_by(WhatsAppBroadcast.scheduled_at.asc())
+            .all()
+        )
+        for b in pending_broadcasts:
+            sched_dt = _aware(b.scheduled_at)
+            if sched_dt <= now:
+                # Claim atomically before starting background thread to avoid double dispatch
+                b.status = "running"
+                b.started_at = now
+                db.commit()
+                logger.info("Dispatching scheduled broadcast #%s (%s) due at %s", b.id, b.name, sched_dt.isoformat())
+                threading.Thread(target=run_broadcast_job, args=(b.id,), daemon=True).start()
+                triggered += 1
+        return triggered
+    except Exception as e:
+        logger.warning("Error checking scheduled broadcasts: %s", e)
+        return triggered
+    finally:
+        db.close()
+
+
 async def loop():
     """Background asyncio worker running inside FastAPI server."""
-    logger.info("Spaced Follow-Up Drip Scheduler running (interval=%ss, enabled=%s)",
-                CHECK_INTERVAL, followups_enabled())
+    logger.info("Scheduler running (drip_interval=%ss, broadcast_interval=%ss, drips_enabled=%s)",
+                CHECK_INTERVAL, BROADCAST_CHECK_INTERVAL, followups_enabled())
+    elapsed_since_drip = CHECK_INTERVAL
     while True:
         try:
-            await asyncio.to_thread(run_drip_cycle_sync)
-            await asyncio.to_thread(run_chat_summary_digest_sync)
+            await asyncio.to_thread(run_scheduled_broadcasts_sync)
+            if elapsed_since_drip >= CHECK_INTERVAL:
+                elapsed_since_drip = 0
+                await asyncio.to_thread(run_drip_cycle_sync)
+                await asyncio.to_thread(run_chat_summary_digest_sync)
         except Exception as e:
-            logger.exception("Drip loop iteration error: %s", e)
-        await asyncio.sleep(CHECK_INTERVAL)
+            logger.exception("Scheduler loop iteration error: %s", e)
+        await asyncio.sleep(BROADCAST_CHECK_INTERVAL)
+        elapsed_since_drip += BROADCAST_CHECK_INTERVAL

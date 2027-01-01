@@ -7,7 +7,7 @@ import re
 import json
 import logging
 from typing import Optional, List, Any, Union, Dict
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query, UploadFile, File
 from fastapi.responses import Response
@@ -45,6 +45,7 @@ class CreateBroadcastIn(BaseModel):
     buttons: Optional[Any] = None
     interactive_type: Optional[str] = None  # button | cta_url | template
     delay_seconds: Optional[int] = 3
+    scheduled_at: Optional[str] = None
 
 
 class AudiencePreviewIn(BaseModel):
@@ -71,6 +72,33 @@ class ImportAndLaunchBroadcastIn(BaseModel):
     interactive_type: Optional[str] = None
     delay_seconds: Optional[int] = 3
     save_to_leads: Optional[bool] = True
+    scheduled_at: Optional[str] = None
+
+
+def _parse_scheduled_at(raw_val: Optional[str]) -> Optional[datetime]:
+    """Parse an ISO timestamp string into UTC datetime, rejecting past timestamps."""
+    if not raw_val or not str(raw_val).strip():
+        return None
+    s = str(raw_val).strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        raise HTTPException(400, "Invalid scheduled_at datetime format.")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    if dt < datetime.now(timezone.utc) - timedelta(minutes=1):
+        raise HTTPException(400, "Scheduled date & time must be in the future.")
+    return dt
+
+
+def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    return (dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt).isoformat()
 
 
 def sanitize_phone(raw_val: Any) -> Optional[str]:
@@ -290,9 +318,10 @@ def list_broadcasts(
                 "replied_count": getattr(b, "replied_count", 0) or 0,
                 "failed_count": b.failed_count,
                 "delay_seconds": b.delay_seconds,
-                "created_at": b.created_at.isoformat() if b.created_at else None,
-                "started_at": b.started_at.isoformat() if b.started_at else None,
-                "completed_at": b.completed_at.isoformat() if b.completed_at else None,
+                "scheduled_at": _iso_utc(getattr(b, "scheduled_at", None)),
+                "created_at": _iso_utc(b.created_at),
+                "started_at": _iso_utc(b.started_at),
+                "completed_at": _iso_utc(b.completed_at),
             }
             for b in items
         ],
@@ -433,6 +462,8 @@ def import_and_launch_broadcast(
         raise HTTPException(400, "At least one recipient contact is required")
 
     cid = current_user.company_id
+    scheduled_dt = _parse_scheduled_at(payload.scheduled_at)
+    initial_status = "scheduled" if scheduled_dt else "running"
 
     # Format buttons payload if provided
     buttons_json_str = None
@@ -475,7 +506,8 @@ def import_and_launch_broadcast(
         read_count=0,
         replied_count=0,
         failed_count=0,
-        status="running",
+        status=initial_status,
+        scheduled_at=scheduled_dt,
         created_by=current_user.id,
     )
     db.add(broadcast)
@@ -525,16 +557,22 @@ def import_and_launch_broadcast(
     db.add_all(queued_recipients)
     db.commit()
 
-    # Trigger background worker runner
-    background_tasks.add_task(run_broadcast_job, broadcast.id)
-
-    logger.info("Broadcast %s launched with %d imported recipients (save_to_leads=%s)", broadcast.id, len(payload.recipients), save_leads)
+    # Trigger background worker immediately unless scheduled for later
+    if scheduled_dt:
+        logger.info(
+            "Broadcast %s scheduled for %s with %d imported recipients (save_to_leads=%s)",
+            broadcast.id, scheduled_dt.isoformat(), len(payload.recipients), save_leads
+        )
+    else:
+        background_tasks.add_task(run_broadcast_job, broadcast.id)
+        logger.info("Broadcast %s launched with %d imported recipients (save_to_leads=%s)", broadcast.id, len(payload.recipients), save_leads)
 
     return {
         "ok": True,
         "broadcast_id": broadcast.id,
         "total_recipients": len(payload.recipients),
-        "status": "running"
+        "status": initial_status,
+        "scheduled_at": _iso_utc(scheduled_dt),
     }
 
 
@@ -586,9 +624,10 @@ def get_broadcast(
         "failed_pct": round((failed_cnt / tot) * 100),
         "estimated_cost": round(sent_cnt * 0.80, 2),
         "delay_seconds": b.delay_seconds,
-        "created_at": b.created_at.isoformat() if b.created_at else None,
-        "started_at": b.started_at.isoformat() if b.started_at else None,
-        "completed_at": b.completed_at.isoformat() if b.completed_at else None,
+        "scheduled_at": _iso_utc(getattr(b, "scheduled_at", None)),
+        "created_at": _iso_utc(b.created_at),
+        "started_at": _iso_utc(b.started_at),
+        "completed_at": _iso_utc(b.completed_at),
         "recipients": [
             {
                 "id": r.id,
@@ -623,6 +662,8 @@ def create_and_trigger_broadcast(
         raise HTTPException(400, "Message template is required")
 
     cid = current_user.company_id
+    scheduled_dt = _parse_scheduled_at(payload.scheduled_at)
+    initial_status = "scheduled" if scheduled_dt else "running"
     leads = _resolve_leads(db, cid, payload.lead_ids, payload.filter_status, payload.filter_source)
     if not leads:
         raise HTTPException(400, "No leads matched the selected criteria with valid phone numbers")
@@ -673,7 +714,8 @@ def create_and_trigger_broadcast(
         delivered_count=0,
         read_count=0,
         failed_count=0,
-        status="running",
+        status=initial_status,
+        scheduled_at=scheduled_dt,
         created_by=current_user.id,
     )
     db.add(broadcast)
@@ -692,14 +734,21 @@ def create_and_trigger_broadcast(
         db.add(rec)
     db.commit()
 
-    # Launch execution task in background
-    background_tasks.add_task(run_broadcast_job, broadcast.id)
+    # Launch execution task in background unless scheduled for later
+    if not scheduled_dt:
+        background_tasks.add_task(run_broadcast_job, broadcast.id)
 
     return {
         "ok": True,
         "broadcast_id": broadcast.id,
         "total_recipients": len(leads),
-        "message": f"Broadcast '{broadcast.name}' triggered for {len(leads)} recipients"
+        "status": initial_status,
+        "scheduled_at": _iso_utc(scheduled_dt),
+        "message": (
+            f"Broadcast '{broadcast.name}' scheduled for {len(leads)} recipients"
+            if scheduled_dt
+            else f"Broadcast '{broadcast.name}' triggered for {len(leads)} recipients"
+        ),
     }
 
 

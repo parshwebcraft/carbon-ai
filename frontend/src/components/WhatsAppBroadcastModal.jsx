@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import api from "@/lib/api";
-import { errMsg } from "@/lib/format";
+import { errMsg, dateTime } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -29,7 +29,20 @@ import {
   FileSpreadsheet,
   Upload,
   Download,
+  Calendar,
 } from "lucide-react";
+
+function getDefaultScheduleLocal() {
+  const now = new Date();
+  const target = new Date(now);
+  if (now.getHours() < 10) {
+    target.setHours(10, 0, 0, 0);
+  } else {
+    target.setHours(now.getHours() + 1, 0, 0, 0);
+  }
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${target.getFullYear()}-${pad(target.getMonth() + 1)}-${pad(target.getDate())}T${pad(target.getHours())}:${pad(target.getMinutes())}`;
+}
 
 const BROADCAST_PRESETS = [
   {
@@ -156,6 +169,8 @@ export default function WhatsAppBroadcastModal({
 
   const [attachBrochure, setAttachBrochure] = useState(false);
   const [delaySeconds, setDelaySeconds] = useState(3);
+  const [sendTiming, setSendTiming] = useState("now"); // "now" | "schedule"
+  const [scheduledDateTime, setScheduledDateTime] = useState(getDefaultScheduleLocal);
 
   const [audienceCount, setAudienceCount] = useState(0);
   const [previewSample, setPreviewSample] = useState([]);
@@ -331,6 +346,20 @@ export default function WhatsAppBroadcastModal({
       return;
     }
 
+    let scheduledIso = null;
+    if (sendTiming === "schedule") {
+      if (!scheduledDateTime) {
+        toast.error("Please choose a schedule date & time");
+        return;
+      }
+      const dt = new Date(scheduledDateTime);
+      if (isNaN(dt.getTime()) || dt.getTime() <= Date.now()) {
+        toast.error("Scheduled time must be in the future");
+        return;
+      }
+      scheduledIso = dt.toISOString();
+    }
+
     setSubmitting(true);
     try {
       let buttonsPayload = null;
@@ -394,11 +423,14 @@ export default function WhatsAppBroadcastModal({
           interactive_type: interactiveType,
           delay_seconds: parseInt(delaySeconds, 10) || 3,
           save_to_leads: saveToLeads,
+          scheduled_at: scheduledIso,
         });
 
         if (res.data?.ok) {
           toast.success(
-            `🚀 Broadcast '${campaignName}' launched for ${res.data.total_recipients} Excel recipients!`
+            scheduledIso
+              ? `🗓️ Broadcast '${campaignName}' scheduled for ${dateTime(scheduledIso)} (${res.data.total_recipients} recipients)!`
+              : `🚀 Broadcast '${campaignName}' launched for ${res.data.total_recipients} Excel recipients!`
           );
           onOpenChange(false);
           if (onSuccess) onSuccess();
@@ -425,11 +457,14 @@ export default function WhatsAppBroadcastModal({
         buttons: buttonsPayload,
         interactive_type: interactiveType,
         delay_seconds: parseInt(delaySeconds, 10) || 3,
+        scheduled_at: scheduledIso,
       });
 
       if (res.data?.ok) {
         toast.success(
-          `🚀 Broadcast '${campaignName}' launched for ${res.data.total_recipients} recipients!`
+          scheduledIso
+            ? `🗓️ Broadcast '${campaignName}' scheduled for ${dateTime(scheduledIso)} (${res.data.total_recipients} recipients)!`
+            : `🚀 Broadcast '${campaignName}' launched for ${res.data.total_recipients} recipients!`
         );
         onOpenChange(false);
         if (onSuccess) onSuccess();
@@ -1022,8 +1057,8 @@ export default function WhatsAppBroadcastModal({
               </div>
 
               {/* Attachments & Anti-Ban Pacing Settings */}
-              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
-                <label className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 bg-white cursor-pointer hover:bg-slate-50">
+              <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100 dark:border-slate-800">
+                <label className="flex items-center gap-2 p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
                   <input
                     type="checkbox"
                     checked={attachBrochure}
@@ -1031,26 +1066,78 @@ export default function WhatsAppBroadcastModal({
                     className="rounded text-emerald-600 focus:ring-emerald-500"
                   />
                   <div className="text-[11px] leading-tight">
-                    <span className="font-semibold block text-slate-800">Attach Agency PDF</span>
-                    <span className="text-[10px] text-slate-500">ParshWebCraft Overview</span>
+                    <span className="font-semibold block text-slate-800 dark:text-slate-100">Attach Agency PDF</span>
+                    <span className="text-[10px] text-slate-500 dark:text-slate-400">ParshWebCraft Overview</span>
                   </div>
                 </label>
 
                 <div>
-                  <label className="text-[11px] font-semibold text-slate-700 block mb-1 flex items-center gap-1">
+                  <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 block mb-1 flex items-center gap-1">
                     <Clock className="w-3 h-3 text-emerald-600" />
                     <span>Anti-Ban Pacing Delay</span>
                   </label>
                   <select
                     value={delaySeconds}
                     onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                    className="w-full h-8 text-xs px-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    className="w-full h-8 text-xs px-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
                     <option value={2}>2s / message (Fast)</option>
                     <option value={3}>3s / message (Recommended Safe)</option>
                     <option value={5}>5s / message (Ultra Safe Pacing)</option>
                   </select>
                 </div>
+              </div>
+
+              {/* Send Timing: Immediate vs Schedule */}
+              <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/70 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Broadcast Delivery Timing</span>
+                  </span>
+                  <div className="flex items-center gap-1 bg-slate-200/80 dark:bg-slate-800 p-0.5 rounded-lg text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setSendTiming("now")}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        sendTiming === "now"
+                          ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      ⚡ Send Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSendTiming("schedule");
+                        if (!scheduledDateTime) setScheduledDateTime(getDefaultScheduleLocal());
+                      }}
+                      className={`px-2.5 py-1 rounded-md transition-all cursor-pointer ${
+                        sendTiming === "schedule"
+                          ? "bg-amber-500 text-white shadow-2xs"
+                          : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white"
+                      }`}
+                    >
+                      🗓️ Schedule Later
+                    </button>
+                  </div>
+                </div>
+
+                {sendTiming === "schedule" && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center pt-1">
+                    <input
+                      type="datetime-local"
+                      value={scheduledDateTime}
+                      onChange={(e) => setScheduledDateTime(e.target.value)}
+                      className="w-full h-8 text-xs px-2.5 rounded-lg border border-amber-300 dark:border-amber-600/60 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                    />
+                    <div className="text-[11px] text-amber-800 dark:text-amber-300 font-medium">
+                      Will auto-send at:{" "}
+                      <b>{scheduledDateTime ? dateTime(new Date(scheduledDateTime)) : "—"} IST</b>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1161,12 +1248,25 @@ export default function WhatsAppBroadcastModal({
               (targetMode === "excel" ? !(parsedData?.valid_count > 0) : audienceCount === 0) ||
               !messageBody.trim()
             }
-            className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs h-9 px-4 rounded-xl gap-2 shadow-2xs font-semibold"
+            className={`${
+              sendTiming === "schedule"
+                ? "bg-amber-600 hover:bg-amber-700"
+                : "bg-emerald-600 hover:bg-emerald-700"
+            } text-white text-xs h-9 px-4 rounded-xl gap-2 shadow-2xs font-semibold`}
           >
             {submitting ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                <span>Launching Broadcast…</span>
+                <span>{sendTiming === "schedule" ? "Scheduling Broadcast…" : "Launching Broadcast…"}</span>
+              </>
+            ) : sendTiming === "schedule" ? (
+              <>
+                <Calendar className="w-4 h-4" />
+                <span>
+                  Schedule Broadcast (
+                  {targetMode === "excel" ? parsedData?.valid_count || 0 : audienceCount}{" "}
+                  Leads)
+                </span>
               </>
             ) : (
               <>

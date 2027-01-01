@@ -197,6 +197,7 @@ class WhatsAppBroadcast(Base):
     failed_count = Column(Integer, default=0, nullable=False)
 
     status = Column(String(20), default="draft", nullable=False, index=True)
+    scheduled_at = Column(DateTime, nullable=True, index=True)
     created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
     created_at = Column(DateTime, default=utcnow, nullable=False)
     started_at = Column(DateTime, nullable=True)

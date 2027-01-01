@@ -200,11 +200,9 @@ def startup() -> None:
     _ensure_admin_seed()
     _ensure_parshcall_foundation_seed()
     enable_bg = os.environ.get("ENABLE_BACKGROUND_TASKS", "true").lower() in ("true", "1", "yes")
-    if enable_bg and scheduler_service.followups_enabled():
-        loop = asyncio.get_event_loop()
-        loop.create_task(scheduler_service.loop())
     if enable_bg:
         loop = asyncio.get_event_loop()
+        loop.create_task(scheduler_service.loop())
         loop.create_task(campaign_engine.loop())
     
     # Launch Keep-alive self-pinger (Disabled to conserve Render free tier instance hours)
@@ -233,6 +231,7 @@ def _ensure_call_columns() -> None:
         ("notifications", "category", "ALTER TABLE notifications ADD COLUMN category VARCHAR(40) DEFAULT 'general'"),
         ("leads", "last_summary_msg_id", "ALTER TABLE leads ADD COLUMN last_summary_msg_id INTEGER DEFAULT 0 NOT NULL"),
         ("leads", "last_summary_sent_at", "ALTER TABLE leads ADD COLUMN last_summary_sent_at TIMESTAMP"),
+        ("whatsapp_broadcasts", "scheduled_at", "ALTER TABLE whatsapp_broadcasts ADD COLUMN scheduled_at TIMESTAMP"),
     ]
     for tbl, col, stmt in migrations:
         if tbl not in tables:
