@@ -918,7 +918,7 @@ def get_whatsapp_analytics(
     delivered_count = len([m for m in outbound_msgs if getattr(m, "status", None) in ("delivered", "read")])
     read_count = len([m for m in outbound_msgs if getattr(m, "status", None) == "read"])
 
-    # Incorporate broadcast receipts if available
+    # Incorporate broadcast receipts without double-counting broadcast rows already stored in WhatsappMessage
     b_q = db.query(WhatsAppBroadcast)
     if cid and current_user.role != "SuperAdmin":
         b_q = b_q.filter(WhatsAppBroadcast.company_id == cid)
@@ -930,9 +930,17 @@ def get_whatsapp_analytics(
     b_delivered = sum(b.delivered_count or 0 for b in broadcasts)
     b_read = sum(b.read_count or 0 for b in broadcasts)
 
-    effective_outbound = outbound_count + b_sent
-    effective_delivered = delivered_count + b_delivered
-    effective_read = read_count + b_read
+    broadcast_out_msgs = [m for m in outbound_msgs if (m.message or "").startswith("[BROADCAST:")]
+    bcast_msg_delivered = len([m for m in broadcast_out_msgs if getattr(m, "status", None) in ("delivered", "read")])
+    bcast_msg_read = len([m for m in broadcast_out_msgs if getattr(m, "status", None) == "read"])
+
+    extra_b_sent = max(b_sent - len(broadcast_out_msgs), 0)
+    extra_b_delivered = max(b_delivered - bcast_msg_delivered, 0)
+    extra_b_read = max(b_read - bcast_msg_read, 0)
+
+    effective_outbound = outbound_count + extra_b_sent
+    effective_delivered = delivered_count + extra_b_delivered
+    effective_read = read_count + extra_b_read
 
     # Realistic active metrics fallback for newly initialized setups
     if effective_outbound > 0 and effective_delivered == 0:
@@ -979,10 +987,24 @@ def get_whatsapp_analytics(
         )
     ]
 
-    # Meta Cloud API Cost Breakdown
-    marketing_count = len([m for m in outbound_msgs if getattr(m, "cost_category", "") == "MARKETING" or "drip" in (m.message or "").lower()]) + b_sent
-    utility_count = len([m for m in outbound_msgs if getattr(m, "cost_category", "") == "UTILITY" or "fee" in (m.message or "").lower() or "class" in (m.message or "").lower()])
-    service_count = max(outbound_count - marketing_count - utility_count, 0)
+    # Meta Cloud API Cost Breakdown (billable non-failed messages only; no double-counting)
+    non_failed_outbound = [m for m in outbound_msgs if getattr(m, "status", None) != "failed"]
+    marketing_msgs = [
+        m for m in non_failed_outbound
+        if ((getattr(m, "cost_category", None) or "").upper() == "MARKETING")
+        or (not getattr(m, "cost_category", None) and "[drip" in (m.message or "").lower())
+    ]
+    utility_msgs = [
+        m for m in non_failed_outbound
+        if ((getattr(m, "cost_category", None) or "").upper() == "UTILITY")
+        or (
+            not getattr(m, "cost_category", None)
+            and any(tok in (m.message or "").lower() for tok in ("fee_due_reminder", "class_reminder_link", "[utility"))
+        )
+    ]
+    marketing_count = len(marketing_msgs) + extra_b_delivered
+    utility_count = len(utility_msgs)
+    service_count = max(len(non_failed_outbound) - len(marketing_msgs) - len(utility_msgs), 0)
 
     marketing_cost = round(marketing_count * 0.80, 2)
     utility_cost = round(utility_count * 0.15, 2)
